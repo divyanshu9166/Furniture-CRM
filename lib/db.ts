@@ -36,7 +36,9 @@ function shouldRefreshPrismaClient(client: PrismaClient | undefined) {
     typeof (client as any).followUpReminderConfig === 'undefined' ||
     typeof client.smtpSendingSafety === 'undefined' ||
     typeof client.walkinRequirementSettings === 'undefined' ||
-    typeof client.userSectionAccess === 'undefined'
+    typeof client.userSectionAccess === 'undefined' ||
+    typeof client.reviewQr === 'undefined' ||
+    typeof client.prospect === 'undefined'
 }
 
 let prismaClient: PrismaClient = globalForPrisma.prisma ?? createPrismaClient()

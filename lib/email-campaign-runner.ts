@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/db'
+import { PROSPECT_LEAD_SOURCE } from '@/lib/lead-sources'
 import { getSmtpConfig, replaceVariables, sendBulkEmails } from '@/lib/email'
 import { getPublicAppUrl, isEmailTrackingConfigured } from '@/lib/email-tracking'
 import { resolveSender, smtpConfigSchema } from '@/lib/email-senders'
@@ -176,7 +177,13 @@ async function automationContacts(campaign: { id: number; createdAt: Date; audie
     ...(campaign.audience === 'customers' ? { orders: { some: {} } } : {}),
   } }
   if (campaign.triggerType === 'new_lead') {
-    return (await prisma.lead.findMany({ where: { ...pending, date: { gte: campaign.createdAt, lte: cutoff } }, select: { contactId: true }, orderBy: { date: 'desc' }, take: 5000 })).map(row => row.contactId)
+    return (await prisma.lead.findMany({ where: {
+      ...pending,
+      date: { gte: campaign.createdAt, lte: cutoff },
+      // Scraped prospects never asked to hear from us: only email them from
+      // a campaign someone sends on purpose, not from the new-lead autoresponder.
+      OR: [{ source: null }, { source: { not: PROSPECT_LEAD_SOURCE } }],
+    }, select: { contactId: true }, orderBy: { date: 'desc' }, take: 5000 })).map(row => row.contactId)
   }
   if (campaign.triggerType === 'post_visit') {
     const [walkins, appointments] = await Promise.all([

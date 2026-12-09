@@ -8,6 +8,7 @@ import * as senders from './email-senders'
 import * as emailContent from './email-content'
 import * as audience from './email-audience'
 import * as emailErrors from './email-errors'
+import * as leadSources from './lead-sources'
 import * as crypto from 'node:crypto'
 import { createSmtpSafety, type SafetyRepository, type SafetyState } from './smtp-safety'
 import * as smtpSafety from './smtp-safety';
@@ -25,6 +26,7 @@ function isolatedModule(file: string, dependencies: Record<string, unknown>) {
     if (name === '@/lib/email-content') return emailContent
     if (name === '@/lib/email-audience' || name === './email-audience') return audience
     if (name === '@/lib/email-errors') return emailErrors
+    if (name === '@/lib/lead-sources') return leadSources
     if (!(name in dependencies)) throw new Error(`Unexpected dependency: ${name}`)
     return dependencies[name]
   }, console: { error() {} }, process: { env: { EMAIL_TRACKING_SECRET: 'test-only-tracking-secret', NEXT_PUBLIC_SITE_URL: 'https://example.com' } }, setTimeout, setInterval, Date, Error, Buffer, URL, URLSearchParams, globalThis: {} }, { filename: file })

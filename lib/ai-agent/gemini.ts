@@ -42,10 +42,12 @@ export async function geminiChat(opts: {
   maxTokens?: number
   temperature?: number
   topP?: number
+  /** Abort after this long (default 20 s). */
+  timeoutMs?: number
 }): Promise<string> {
-  const { prompt, maxTokens = 300, temperature = 0.3, topP = 0.8 } = opts
+  const { prompt, maxTokens = 300, temperature = 0.3, topP = 0.8, timeoutMs = 20_000 } = opts
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 20_000)
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
   try {
     const response = await fetch(
@@ -94,7 +96,7 @@ export async function geminiChat(opts: {
     return text
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
-      throw new Error('Gemini chat request timed out after 20 seconds')
+      throw new Error(`Gemini chat request timed out after ${Math.round(timeoutMs / 1000)} seconds`)
     }
     throw error
   } finally {

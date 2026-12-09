@@ -132,3 +132,41 @@ powershell -ExecutionPolicy Bypass -File scripts\stop-local-ngrok.ps1
 ```
 
 If you share the tunnel with clients, set `NEXT_PUBLIC_APP_URL` to the ngrok URL for any links the app generates outside the current browser session.
+
+## 6. Prospects (lead finder) and Google Review QR
+
+### Prospects scraper
+
+The **Prospects** page queues Google Maps searches; the `scraper` service
+(`./scraper`, Playwright + Chromium) runs them one at a time and posts results to
+`/api/prospects/ingest` using `CRM_API_SECRET`.
+
+```bash
+docker compose up -d --build scraper   # first time / after scraper changes
+docker compose logs -f scraper         # "[scraper] waiting for jobs ..." = online
+```
+
+- Needs Redis 5+ (compose uses Redis 7). BullMQ refuses older Redis.
+- `CRM_API_SECRET` must be set in `.env` (shared with the AI agent).
+- Limits: `PROSPECT_DAILY_SEARCH_LIMIT` (default 40 city searches / 24 h),
+  `SCRAPER_DAILY_PLACE_LIMIT` (default 600 places / day). If Google shows a
+  CAPTCHA the search is marked **blocked** and the scraper pauses for
+  `SCRAPER_BLOCK_COOLDOWN_HOURS` (default 6). It never tries to solve CAPTCHAs.
+- Google changes Maps markup occasionally. All selectors live in
+  `scraper/maps.js` (`SELECTORS`); if results come back empty, update them there.
+- Prospect leads use source **Prospecting** and are skipped by the "new lead"
+  email automation, so cold contacts are only emailed from campaigns you send.
+
+### Google Review QR
+
+1. **Google Reviews** page → paste the Google Business Profile review link
+   (Business Profile → *Ask for reviews* → copy link) or the Place ID, and a one-line
+   description of the business.
+2. Create a QR per spot (counter, delivery slip, salesperson) → **Print standee** / PNG.
+3. Customers scan → `/review/<code>` (public) shows an AI draft → one tap copies it and
+   opens the Google review box → they paste, choose stars and post from their own account.
+
+Drafts use `GEMINI_API_KEY` / `GEMINI_MODEL` (use `gemini-3.5-flash-lite`; older
+`gemini-2.5-flash` returns 404 for new keys). Ready drafts are pre-generated in Redis so
+scans open instantly; when Gemini is slow or down a template draft is used. QR links use
+`NEXT_PUBLIC_APP_URL`, so print them only after the public domain is set.

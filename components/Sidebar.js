@@ -36,6 +36,8 @@ import {
   Banknote,
   Facebook,
   Instagram,
+  Star,
+  Radar,
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { useSession } from '@/components/AuthProvider';
@@ -52,6 +54,7 @@ const navItems = [
   { href: '/leads', label: 'Leads', icon: Users },
   { href: '/follow-ups', label: 'Follow-ups', icon: CalendarClock },
   { href: '/indiamart-leads', label: 'IndiaMART Leads', icon: Building2, roles: ['ADMIN', 'MANAGER'] },
+  { href: '/prospects', label: 'Prospects', icon: Radar, roles: ['ADMIN', 'MANAGER'] },
   { href: '/staff', label: 'Staff', icon: UsersRound, roles: ['ADMIN', 'MANAGER'] },
   { href: '/appointments', label: 'Appointments', icon: Calendar },
   { href: '/inventory', label: 'Inventory', icon: Package },
@@ -68,6 +71,7 @@ const navItems = [
   { href: '/whatsapp-marketing', label: 'WhatsApp Marketing', icon: Megaphone, roles: ['ADMIN', 'MANAGER'] },
   { href: '/social-inbox', label: 'Instagram & FB Inbox', icon: MessageSquare, roles: ['ADMIN', 'MANAGER'] },
   { href: '/calls', label: 'Call Center', icon: Headphones },
+  { href: '/reviews', label: 'Google Reviews', icon: Star },
   { href: '/gst', label: 'GST Compliance', icon: FileSpreadsheet, roles: ['ADMIN', 'MANAGER'] },
   { href: '/expenses', label: 'Expenses', icon: Calculator, roles: ['ADMIN', 'MANAGER', 'STAFF'] },
   { href: '/payments', label: 'Daily Payments', icon: Banknote, roles: ['ADMIN', 'MANAGER', 'STAFF'] },

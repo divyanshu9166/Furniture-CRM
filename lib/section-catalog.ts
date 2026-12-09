@@ -7,6 +7,7 @@ export const sections = {
   leads: { path: "/leads", label: "Leads", staff: true, manager: true },
   "follow-ups": { path: "/follow-ups", label: "Follow-ups", staff: false, manager: true },
   "indiamart-leads": { path: "/indiamart-leads", label: "IndiaMART Leads", staff: false, manager: true },
+  prospects: { path: "/prospects", label: "Prospects (Lead Finder)", staff: false, manager: true },
   staff: { path: "/staff", label: "Staff & Attendance", staff: false, manager: true },
   appointments: { path: "/appointments", label: "Appointments", staff: true, manager: true },
   inventory: { path: "/inventory", label: "Inventory", staff: true, manager: true },

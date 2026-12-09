@@ -19,6 +19,11 @@ const publicPaths = [
   "/api/calls/schedule-callback",
   "/api/appointments/create",
   "/api/whatsapp/webhook",
+  // Google review QR: customer-facing page + its API (rate limited per IP).
+  "/review",
+  "/api/review-qr",
+  // Scraper service posts results with x-api-secret (checked in the handler).
+  "/api/prospects/ingest",
 ];
 
 export async function proxy(req: NextRequest) {

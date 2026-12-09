@@ -16,3 +16,4 @@ coverage
 .env.*
 docker-compose.yml
 Dockerfile
+scraper

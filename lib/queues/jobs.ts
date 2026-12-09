@@ -276,3 +276,32 @@ export function createBroadcastSendWorker(
     concurrency: 2,
   })
 }
+
+// ── Prospect scraping (consumed by the separate `scraper` service) ──────────
+// The scraper container runs the BullMQ worker; the app only enqueues. Keep
+// the queue name and job shape in sync with scraper/index.js.
+export const QUEUE_PROSPECT_SCRAPE = "prospect-scrape";
+
+export interface ProspectScrapeJobData {
+  searchId: number;
+  query: string; // e.g. "CBSE school in Jaipur"
+  city: string;
+  maxResults: number;
+}
+
+let _prospectScrapeQueue: Queue<ProspectScrapeJobData> | undefined;
+export function getProspectScrapeQueue() {
+  if (!_prospectScrapeQueue) {
+    _prospectScrapeQueue = new Queue<ProspectScrapeJobData>(QUEUE_PROSPECT_SCRAPE, {
+      connection,
+      defaultJobOptions: {
+        // A blocked or broken scrape is reported back through the ingest API;
+        // retrying immediately would only hit Google again.
+        attempts: 1,
+        removeOnComplete: 200,
+        removeOnFail: 200,
+      },
+    });
+  }
+  return _prospectScrapeQueue;
+}

@@ -1,0 +1,21 @@
+{
+  "name": "prospect-scraper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Google Maps prospect scraper: BullMQ worker that reports to the CRM ingest API",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "bullmq": "^5.56.0",
+    "cheerio": "^1.2.0",
+    "ioredis": "^5.4.2",
+    "playwright": "1.65.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

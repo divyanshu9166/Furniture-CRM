@@ -137,6 +137,7 @@ model Lead {
 
   followUps     FollowUp[]
   indiaMartLead IndiaMartLead?
+  prospect      Prospect?
   followUpEntries FollowUpEntry[]
 
   @@index([status])
@@ -675,6 +676,7 @@ model Staff {
   productionOrders ProductionOrder[] @relation("ProductionOrderAssignedStaff")
   receivedPayments DailyPayment[]
   followUpEntries  FollowUpEntry[]
+  reviewQrs        ReviewQr[]
 
   @@index([email])
 }
@@ -859,6 +861,113 @@ model Review {
   @@index([platform])
 }
 
+// Printable QR codes that open the public /review/<code> page, where an AI
+// drafts a Google review the customer copies and posts from their own account.
+model ReviewQr {
+  id        Int      @id @default(autoincrement())
+  code      String   @unique
+  label     String
+  staffId   Int?
+  staff     Staff?   @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  active    Boolean  @default(true)
+  scans     Int      @default(0)
+  drafts    Int      @default(0)
+  clicks    Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([staffId])
+}
+
+// ─── PROSPECTING (Google Maps lead scraper) ──────────
+
+enum ProspectCategory {
+  SCHOOL
+  COLLEGE
+  HOSPITAL
+  CUSTOM
+}
+
+enum ProspectSearchStatus {
+  QUEUED
+  RUNNING
+  DONE
+  FAILED
+  BLOCKED
+  CANCELLED
+}
+
+enum ProspectStatus {
+  NEW
+  SHORTLISTED
+  REJECTED
+  CONVERTED
+}
+
+enum ProspectPhoneType {
+  MOBILE
+  LANDLINE
+  UNKNOWN
+}
+
+model ProspectSearch {
+  id          Int                  @id @default(autoincrement())
+  category    ProspectCategory
+  keyword     String
+  city        String
+  maxResults  Int                  @default(40)
+  status      ProspectSearchStatus @default(QUEUED)
+  foundCount  Int                  @default(0)
+  newCount    Int                  @default(0)
+  error       String?
+  createdById Int?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  prospects Prospect[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model Prospect {
+  id           Int               @id @default(autoincrement())
+  placeKey     String            @unique // Maps place id / cid / url-derived key
+  name         String
+  category     ProspectCategory
+  mapsCategory String?
+  phone        String? // last 10 digits for Indian numbers, digits otherwise
+  phoneType    ProspectPhoneType @default(UNKNOWN)
+  altPhones    String[]          @default([])
+  emails       String[]          @default([])
+  website      String?
+  address      String?
+  city         String?
+  state        String?
+  pincode      String?
+  rating       Float?
+  reviewCount  Int?
+  mapsUrl      String?
+  score        Int               @default(0)
+  status       ProspectStatus    @default(NEW)
+  notes        String?
+  rawPayload   Json?
+  searchId     Int?
+  search       ProspectSearch?   @relation(fields: [searchId], references: [id], onDelete: SetNull)
+  leadId       Int?              @unique
+  lead         Lead?             @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([category])
+  @@index([status])
+  @@index([city])
+  @@index([score])
+  @@index([searchId])
+}
+
 // ─── MARKETING CAMPAIGNS ─────────────────────────────
 
 enum CampaignStatus {
@@ -934,6 +1043,12 @@ model StoreSettings {
   smtpConfigured Boolean  @default(false) // SMTP settings saved; provider acceptance still needs testing
   smtpFromEmail  String? // default sender; null preserves the authenticated mailbox
   smtpAliases    Json     @default("[]") // admin-configured [{email, name}] sender identities
+  // Google review QR
+  googlePlaceId    String? // Google Business Profile place id (ChIJ...)
+  googleReviewUrl  String? // "Ask for reviews" link (g.page/r/.../review); wins over place id
+  reviewContext    String? // what the business does, fed to the AI review drafter
+  reviewHighlights Json    @default("[]") // ["Quality", "Delivery", ...] chips on the public page
+  reviewProducts   Json    @default("[]") // ["School furniture", ...] chips on the public page
   updatedAt      DateTime @updatedAt
 }
 
