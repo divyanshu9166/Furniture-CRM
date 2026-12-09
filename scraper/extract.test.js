@@ -10,7 +10,16 @@ import {
   placeKeyFromUrl,
   stripLabel,
 } from "./extract.js";
-import { isSafePublicUrl } from "./website.js";
+import { crawlWebsite, isSafePublicUrl, unwrapGoogleRedirect } from "./website.js";
+
+test("unwraps Google redirect links and refuses internal sites", async () => {
+  assert.equal(
+    unwrapGoogleRedirect("https://www.google.com/url?q=https://dps.edu.in/&sa=U"),
+    "https://dps.edu.in/",
+  );
+  assert.equal(unwrapGoogleRedirect("school.in"), "https://school.in/");
+  assert.deepEqual(await crawlWebsite("http://127.0.0.1:3000/"), { emails: [], phones: [] });
+});
 
 function cfEncode(email, key = 0x42) {
   return key.toString(16).padStart(2, "0") + [...email].map((c) => (c.charCodeAt(0) ^ key).toString(16).padStart(2, "0")).join("");

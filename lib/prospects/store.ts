@@ -57,12 +57,11 @@ export async function ingestScrapedPlaces(searchId: number, places: ScrapedPlace
   let created = 0;
   for (const place of places) {
     const existing = await prisma.prospect.findUnique({ where: { placeKey: place.placeKey } });
-    const phones = choosePhones([
-      existing?.phone,
-      place.phone,
-      ...place.phones,
-      ...(existing?.altPhones ?? []),
-    ]);
+    // The Maps number stays primary; numbers from the website are extras.
+    const phones = choosePhones(
+      [place.phone, existing?.phone],
+      [...place.phones, ...(existing?.altPhones ?? [])],
+    );
     const emails = cleanEmails([...(existing?.emails ?? []), ...place.emails]);
     const website = safeWebsite(place.website) ?? existing?.website ?? null;
     const address = place.address?.trim() || existing?.address || null;
@@ -127,21 +126,29 @@ export async function updateSearchStatus(
   searchId: number,
   update: { status?: Exclude<ProspectSearchStatus, "QUEUED" | "CANCELLED">; error?: string | null; found: number; created: number },
 ) {
-  const current = await prisma.prospectSearch.findUnique({ where: { id: searchId } });
-  if (!current) return null;
-  // A cancelled search stays cancelled; a finished one is never reopened.
-  const locked = TERMINAL.includes(current.status);
-  const status = !locked && update.status ? update.status : current.status;
+  const exists = await prisma.prospectSearch.findUnique({ where: { id: searchId }, select: { id: true } });
+  if (!exists) return null;
+  if (update.status) {
+    // Conditional write: a search cancelled (or finished) in the meantime is never reopened.
+    const terminal = TERMINAL.includes(update.status);
+    await prisma.prospectSearch.updateMany({
+      where: { id: searchId, status: { notIn: TERMINAL } },
+      data: {
+        status: update.status,
+        ...(update.error ? { error: update.error.slice(0, 1000) } : {}),
+        ...(terminal ? { finishedAt: new Date() } : {}),
+      },
+    });
+    if (update.status === "RUNNING") {
+      await prisma.prospectSearch.updateMany({
+        where: { id: searchId, startedAt: null },
+        data: { startedAt: new Date() },
+      });
+    }
+  }
   return prisma.prospectSearch.update({
     where: { id: searchId },
-    data: {
-      status,
-      foundCount: { increment: update.found },
-      newCount: { increment: update.created },
-      ...(update.error && !locked ? { error: update.error.slice(0, 1000) } : {}),
-      ...(status === "RUNNING" && !current.startedAt ? { startedAt: new Date() } : {}),
-      ...(TERMINAL.includes(status) && !current.finishedAt ? { finishedAt: new Date() } : {}),
-    },
+    data: { foundCount: { increment: update.found }, newCount: { increment: update.created } },
   });
 }
 
@@ -227,10 +234,26 @@ export async function convertProspectsToLeads(ids: number[], options: ConvertOpt
     try {
       const email = p.emails[0] ?? null;
       const leadId = await prisma.$transaction(async (tx) => {
+        // Claim the prospect first: the row lock makes a concurrent conversion
+        // of the same prospect wait, then see leadId set and skip.
+        const claim = await tx.prospect.updateMany({
+          where: { id: p.id, leadId: null },
+          data: { status: "CONVERTED" },
+        });
+        if (claim.count === 0) return null;
+        const placeholder = `GM-${p.id}`;
         let contact =
-          (p.phone
-            ? await tx.contact.findFirst({ where: { phone: { endsWith: p.phone } }, orderBy: { id: "asc" } })
-            : null) ??
+          // Suffix match only for full 10+ digit numbers: a short number would match unrelated contacts.
+          (await tx.contact.findFirst({
+            where: {
+              phone: p.phone
+                ? p.phone.length >= 10
+                  ? { endsWith: p.phone }
+                  : { equals: p.phone }
+                : { equals: placeholder },
+            },
+            orderBy: { id: "asc" },
+          })) ??
           (email
             ? await tx.contact.findFirst({ where: { email: { equals: email, mode: "insensitive" } }, orderBy: { id: "asc" } })
             : null);
@@ -240,7 +263,7 @@ export async function convertProspectsToLeads(ids: number[], options: ConvertOpt
             data: {
               name: p.name,
               // Contact.phone is required and unique: use a stable placeholder when Maps had none.
-              phone: p.phone ?? `GM-${p.id}`,
+              phone: p.phone ?? placeholder,
               email,
               address: p.address,
               state: p.state,
@@ -268,10 +291,14 @@ export async function convertProspectsToLeads(ids: number[], options: ConvertOpt
             assignedToId: options.assignedToId ?? null,
           },
         });
-        await tx.prospect.update({ where: { id: p.id }, data: { leadId: lead.id, status: "CONVERTED" } });
+        await tx.prospect.update({ where: { id: p.id }, data: { leadId: lead.id } });
         return lead.id;
       });
-      if (leadId) result.converted++;
+      if (!leadId) {
+        result.skipped++;
+        continue;
+      }
+      result.converted++;
 
       if (options.whatsappUserId && p.phone && p.phoneType === "MOBILE") {
         try {

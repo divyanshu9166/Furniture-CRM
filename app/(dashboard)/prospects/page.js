@@ -89,8 +89,14 @@ function displayPhone(p) {
   return /^\d{10}$/.test(p) ? `+91 ${p}` : p;
 }
 
+/** +91 E.164 for a stored Indian 10-digit number; null for anything else (toll-free, short, foreign). */
 function e164(p) {
-  return /^\d{10}$/.test(p) ? `+91${p}` : `+${p.replace(/\D/g, "")}`;
+  return /^\d{10}$/.test(p || "") ? `+91${p}` : null;
+}
+
+/** What to dial / export: E.164 when we know it, otherwise the digits as found. */
+function dialable(p) {
+  return e164(p) || p;
 }
 
 export default function ProspectsPage() {
@@ -222,9 +228,9 @@ export default function ProspectsPage() {
       Name: r.name,
       Category: CATEGORY_LABEL[r.category],
       Type: r.mapsCategory || "",
-      Phone: r.phone ? e164(r.phone) : "",
+      Phone: r.phone ? dialable(r.phone) : "",
       "Phone type": r.phoneType,
-      "Other phones": r.altPhones.map(e164).join(", "),
+      "Other phones": r.altPhones.map(dialable).join(", "),
       Emails: r.emails.join(", "),
       Website: r.website || "",
       Address: r.address || "",
@@ -244,7 +250,7 @@ export default function ProspectsPage() {
   };
 
   const aiCall = async (row) => {
-    if (!row.phone) return;
+    if (!e164(row.phone)) return;
     if (!window.confirm(`Start an AI call to ${row.name} (${displayPhone(row.phone)})?`)) return;
     setCallingId(row.id);
     const res = await initiateAICall(
@@ -391,13 +397,14 @@ export default function ProspectsPage() {
                           Cancel
                         </button>
                       )}
-                      {s.foundCount > 0 && (
+                      {/* Places an earlier search already found stay with that search, so this lists the new ones. */}
+                      {s.newCount > 0 && (
                         <button
                           type="button"
                           onClick={() => setFilter({ ...DEFAULT_FILTERS, status: "ALL", searchId: s.id })}
                           className="text-xs text-accent hover:underline"
                         >
-                          View results
+                          View {s.newCount} new
                         </button>
                       )}
                     </td>
@@ -487,7 +494,7 @@ export default function ProspectsPage() {
         {viewingSearch && (
           <div className="px-4 py-2 border-b border-border bg-accent-light text-sm flex items-center justify-between">
             <span>
-              Showing results of “{viewingSearch.keyword || CATEGORY_LABEL[viewingSearch.category]} in {viewingSearch.city}”
+              Showing places first found by “{viewingSearch.keyword || CATEGORY_LABEL[viewingSearch.category]} in {viewingSearch.city}”
             </span>
             <button type="button" onClick={() => setFilter({ searchId: null })} className="text-accent flex items-center gap-1">
               <X className="w-4 h-4" /> Clear
@@ -636,11 +643,11 @@ export default function ProspectsPage() {
                         </a>
                       )}
                       {r.phone && (
-                        <a href={`tel:${e164(r.phone)}`} title="Call" className="p-2 rounded-lg hover:bg-surface-hover text-foreground">
+                        <a href={`tel:${dialable(r.phone)}`} title="Call" className="p-2 rounded-lg hover:bg-surface-hover text-foreground">
                           <Phone className="w-4 h-4" />
                         </a>
                       )}
-                      {r.phone && (
+                      {e164(r.phone) && (
                         <button
                           type="button"
                           onClick={() => aiCall(r)}

@@ -15,11 +15,12 @@ const NO_STORE = { "Cache-Control": "no-store" };
 // Public: page bootstrap. Returns the store's public face plus a ready draft.
 export async function GET(req: NextRequest, { params }: { params: Promise<{ code: string }> }) {
   const { code } = await params;
-  const limit = await checkPublicRateLimit(`review-qr:open:${getClientIp(req.headers)}`, {
-    limit: 30,
-    windowMs: 10 * 60_000,
-  });
-  if (!limit.success) return rateLimitResponse(limit);
+  const ip = getClientIp(req.headers);
+  // Many real customers can share one IP (mobile carrier NAT, showroom Wi-Fi):
+  // only block at abuse level; above the soft limit serve without new AI calls.
+  const hard = await checkPublicRateLimit(`review-qr:open-hard:${ip}`, { limit: 300, windowMs: 10 * 60_000 });
+  if (!hard.success) return rateLimitResponse(hard);
+  const soft = await checkPublicRateLimit(`review-qr:open:${ip}:${code}`, { limit: 40, windowMs: 10 * 60_000 });
 
   try {
     const qr = await loadPublicReviewQr(code);
@@ -27,7 +28,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ code
       return NextResponse.json({ error: "This review code is not active." }, { status: 404, headers: NO_STORE });
     }
 
-    const draft = await takeDefaultDraft(qr);
+    const draft = await takeDefaultDraft(qr, { allowAi: soft.success });
     after(async () => {
       await bumpReviewQrCounter(qr.id, "scans");
       await bumpReviewQrCounter(qr.id, "drafts");

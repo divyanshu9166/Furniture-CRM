@@ -115,9 +115,48 @@ export interface ProspectSearchRow {
   finishedAt: string | null;
 }
 
+const STALE_AFTER_MS = 2 * 60_000;
+
+/**
+ * A search can be left QUEUED/RUNNING if the scraper died mid-run or could not
+ * reach the CRM. Compare open searches with their BullMQ job and close the ones
+ * whose job is gone or failed, so the page does not wait (and poll) forever.
+ * Queued jobs waiting for an offline scraper are left alone.
+ */
+async function reconcileOpenSearches() {
+  const open = await prisma.prospectSearch.findMany({
+    where: { status: { in: ["QUEUED", "RUNNING"] }, updatedAt: { lt: new Date(Date.now() - STALE_AFTER_MS) } },
+    select: { id: true },
+    take: 20,
+  });
+  if (!open.length) return;
+  const queue = getProspectScrapeQueue();
+  for (const { id } of open) {
+    let state: string;
+    let reason = "";
+    try {
+      const job = await withTimeout(queue.getJob(jobId(id)), "Checking the job");
+      state = job ? await withTimeout(job.getState(), "Checking the job") : "missing";
+      if (job?.failedReason) reason = `: ${job.failedReason}`;
+    } catch {
+      return; // Redis unreachable: leave everything as it is and try next time.
+    }
+    if (!["failed", "missing", "completed", "unknown"].includes(state)) continue;
+    await prisma.prospectSearch.updateMany({
+      where: { id, status: { in: ["QUEUED", "RUNNING"] } },
+      data: {
+        status: "FAILED",
+        error: `The scraper stopped before finishing${reason}`.slice(0, 1000),
+        finishedAt: new Date(),
+      },
+    });
+  }
+}
+
 export async function getProspectSearches(): Promise<Result<{ searches: ProspectSearchRow[]; workerOnline: boolean }>> {
   const g = await guard();
   if ("error" in g) return { success: false, error: g.error as string };
+  await reconcileOpenSearches();
   const searches = await prisma.prospectSearch.findMany({ orderBy: { createdAt: "desc" }, take: 25 });
   let workerOnline = false;
   try {
@@ -197,11 +236,14 @@ function buildWhere(f: Filters): Prisma.ProspectWhereInput {
   if (f.minScore) where.score = { gte: f.minScore };
   if (f.searchId) where.searchId = f.searchId;
   if (f.q) {
+    const digits = f.q.replace(/\D/g, "");
+    // Only phone-like queries search numbers: "Sector 15" must not match every "15".
+    const phoneLike = digits.length >= 4 && /^[\d\s+()-]+$/.test(f.q);
     where.OR = [
       { name: { contains: f.q, mode: "insensitive" } },
       { address: { contains: f.q, mode: "insensitive" } },
-      { phone: { contains: f.q.replace(/\D/g, "") || f.q } },
       { website: { contains: f.q, mode: "insensitive" } },
+      ...(phoneLike ? [{ phone: { contains: digits.length > 10 ? digits.slice(-10) : digits } }] : []),
     ];
   }
   return where;

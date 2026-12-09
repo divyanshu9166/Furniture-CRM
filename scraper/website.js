@@ -1,6 +1,9 @@
 // Crawl an institution's own website (home + a few contact pages) for
 // emails and phone numbers. Plain HTTP fetch, no browser.
+import { lookup as dnsLookup } from "node:dns";
 import { lookup } from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import { extractFromHtml } from "./extract.js";
 
@@ -45,46 +48,103 @@ export async function isSafePublicUrl(value) {
   }
 }
 
+/**
+ * DNS lookup used by the actual connection: refuses private addresses, so a
+ * hostname cannot pass isSafePublicUrl() and then re-resolve to an internal
+ * IP for the real request (DNS rebinding).
+ */
+function guardedLookup(hostname, options, callback) {
+  dnsLookup(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) return callback(error);
+    const list = Array.isArray(addresses) ? addresses : [{ address: addresses, family: options.family || 4 }];
+    const safe = list.filter((a) => !isPrivateIp(a.address));
+    if (!safe.length) return callback(new Error(`blocked private address for ${hostname}`));
+    if (options.all) return callback(null, safe);
+    return callback(null, safe[0].address, safe[0].family);
+  });
+}
+
+function request(url) {
+  return new Promise((resolve) => {
+    const client = url.protocol === "https:" ? https : http;
+    const req = client.request(
+      url,
+      {
+        method: "GET",
+        lookup: guardedLookup,
+        timeout: TIMEOUT_MS,
+        headers: {
+          "User-Agent": USER_AGENT,
+          Accept: "text/html,application/xhtml+xml",
+          "Accept-Language": "en-IN,en;q=0.9",
+          "Accept-Encoding": "identity",
+        },
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          return resolve({ redirect: res.headers.location });
+        }
+        const type = String(res.headers["content-type"] || "");
+        if (status < 200 || status >= 300 || !/text\/html|application\/xhtml/i.test(type)) {
+          res.resume();
+          return resolve(null);
+        }
+        const chunks = [];
+        let size = 0;
+        res.on("data", (chunk) => {
+          size += chunk.length;
+          if (size > MAX_BYTES) {
+            res.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        const done = () => resolve({ html: Buffer.concat(chunks).toString("utf8") });
+        res.on("end", done);
+        res.on("close", done);
+        res.on("error", () => resolve(chunks.length ? { html: Buffer.concat(chunks).toString("utf8") } : null));
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", () => resolve(null));
+    req.end();
+  });
+}
+
 async function fetchHtml(url) {
   // Follow redirects by hand so every hop is checked.
   let current = url;
   for (let hop = 0; hop < 4; hop++) {
     if (!(await isSafePublicUrl(current))) return null;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    try {
-      const res = await fetch(current, {
-        redirect: "manual",
-        signal: controller.signal,
-        headers: { "User-Agent": USER_AGENT, Accept: "text/html,application/xhtml+xml", "Accept-Language": "en-IN,en;q=0.9" },
-      });
-      if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
-        current = new URL(res.headers.get("location"), current).toString();
-        continue;
+    const res = await request(new URL(current));
+    if (!res) return null;
+    if (res.redirect) {
+      try {
+        current = new URL(res.redirect, current).toString();
+      } catch {
+        return null;
       }
-      if (!res.ok || !/text\/html|application\/xhtml/i.test(res.headers.get("content-type") || "")) return null;
-      const reader = res.body?.getReader();
-      if (!reader) return null;
-      const chunks = [];
-      let size = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.length;
-        if (size > MAX_BYTES) {
-          await reader.cancel();
-          break;
-        }
-        chunks.push(value);
-      }
-      return { url: current, html: Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8") };
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
+      continue;
     }
+    return { url: current, html: res.html };
   }
   return null;
+}
+
+/** Maps sometimes wraps the website in google.com/url?q=...: use the real target. */
+export function unwrapGoogleRedirect(value) {
+  try {
+    const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+    if (/(^|\.)google\.[a-z.]+$/i.test(url.hostname) && url.pathname === "/url") {
+      const target = url.searchParams.get("q") || url.searchParams.get("url");
+      if (target && /^https?:\/\//i.test(target)) return target;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 /** Returns { emails: string[], phones: string[] } found on the site. */
@@ -92,7 +152,9 @@ export async function crawlWebsite(website) {
   const result = { emails: new Set(), phones: new Set() };
   let start;
   try {
-    start = new URL(/^https?:\/\//i.test(website) ? website : `https://${website}`);
+    const unwrapped = unwrapGoogleRedirect(website);
+    if (!unwrapped) return { emails: [], phones: [] };
+    start = new URL(unwrapped);
   } catch {
     return { emails: [], phones: [] };
   }

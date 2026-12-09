@@ -26,9 +26,13 @@ export function parseIndianPhone(raw: string | null | undefined): ParsedPhone | 
 
   if (/^1800\d{6,7}$|^1860\d{7}$/.test(digits)) return { digits, type: "LANDLINE", whatsapp: null };
 
+  let hadTrunkZero = false;
   if (digits.startsWith("0091")) digits = digits.slice(4);
   else if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
-  if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+  if (digits.length === 11 && digits.startsWith("0")) {
+    digits = digits.slice(1);
+    hadTrunkZero = true;
+  }
   if (digits.length !== 10) {
     return digits.length >= 6 && digits.length <= 15 ? { digits, type: "UNKNOWN", whatsapp: null } : null;
   }
@@ -37,30 +41,50 @@ export function parseIndianPhone(raw: string | null | undefined): ParsedPhone | 
   const rawDigitCount = text.replace(/\D/g, "").length;
   const hasCountryCode = rawDigitCount === 12 || rawDigitCount === 14;
   const groups = (hasCountryCode ? text.replace(/^(\+|00)?\s*91[\s-]*/, "") : text)
-    .replace(/^0(?=\d)/, "")
+    .replace(/^\(?0(?=\d)/, "")
     .split(/[\s-]+/)
     .filter(Boolean);
   const firstGroupLen = groups.length > 1 ? groups[0].replace(/\D/g, "").length : 0;
 
-  // A 2-4 digit first group is an STD code ("0141 234 5678"); otherwise the
-  // leading digit decides: Indian mobiles start with 6-9.
-  const type: PhoneType =
-    firstGroupLen >= 2 && firstGroupLen <= 4 ? "LANDLINE" : /^[6-9]/.test(digits) ? "MOBILE" : "LANDLINE";
+  let type: PhoneType;
+  if (firstGroupLen >= 2 && firstGroupLen <= 4) {
+    // "0141 234 5678": a 2-4 digit STD code.
+    type = "LANDLINE";
+  } else if (!/^[6-9]/.test(digits)) {
+    type = "LANDLINE";
+  } else if (hadTrunkZero && firstGroupLen === 0) {
+    // "07926581235" could be an Ahmedabad landline (STD 79) or a mobile
+    // written with a trunk 0: never guess WhatsApp for it.
+    type = "UNKNOWN";
+  } else {
+    type = "MOBILE";
+  }
 
   return { digits, type, whatsapp: type === "MOBILE" ? `91${digits}` : null };
 }
 
-/** Pick the best primary number: a mobile first, then a landline. */
-export function choosePhones(candidates: Array<string | null | undefined>) {
+/**
+ * Pick the primary number. Numbers shown on Google Maps (`trusted`) win over
+ * numbers crawled from the website, then mobiles over landlines.
+ */
+export function choosePhones(
+  trusted: Array<string | null | undefined>,
+  extra: Array<string | null | undefined> = [],
+) {
   const seen = new Set<string>();
-  const parsed: ParsedPhone[] = [];
-  for (const raw of candidates) {
-    const p = parseIndianPhone(raw);
-    if (!p || seen.has(p.digits)) continue;
-    seen.add(p.digits);
-    parsed.push(p);
-  }
-  const rank = (p: ParsedPhone) => (p.type === "MOBILE" ? 0 : p.type === "LANDLINE" ? 1 : 2);
+  const parsed: Array<ParsedPhone & { trusted: boolean }> = [];
+  const add = (list: Array<string | null | undefined>, isTrusted: boolean) => {
+    for (const raw of list) {
+      const p = parseIndianPhone(raw);
+      if (!p || seen.has(p.digits)) continue;
+      seen.add(p.digits);
+      parsed.push({ ...p, trusted: isTrusted });
+    }
+  };
+  add(trusted, true);
+  add(extra, false);
+  const rank = (p: ParsedPhone & { trusted: boolean }) =>
+    (p.trusted ? 0 : 10) + (p.type === "MOBILE" ? 0 : p.type === "LANDLINE" ? 1 : 2);
   parsed.sort((a, b) => rank(a) - rank(b));
   const [primary, ...rest] = parsed;
   return {

@@ -18,6 +18,9 @@ const worker = new Worker(QUEUE, createJobProcessor(connection), {
   concurrency: 1,
   // One search can take several minutes; the lock is renewed while it runs.
   lockDuration: 120_000,
+  // A stalled job (container killed mid-search) fails instead of silently
+  // re-scraping; the CRM then marks the search failed (see getProspectSearches).
+  maxStalledCount: 0,
 });
 
 worker.on("ready", () => console.log(`[scraper] waiting for jobs on "${QUEUE}" (daily limit ${DAILY_PLACE_LIMIT} places)`));
@@ -26,7 +29,8 @@ worker.on("error", (error) => console.error("[scraper] worker error:", error.mes
 
 async function shutdown(signal) {
   console.log(`[scraper] ${signal}: finishing current job and exiting`);
-  await worker.close().catch(() => {});
+  // Give the running search a moment to finish, but never hang the shutdown.
+  await Promise.race([worker.close().catch(() => {}), new Promise((r) => setTimeout(r, 45_000))]);
   await connection.quit().catch(() => {});
   process.exit(0);
 }

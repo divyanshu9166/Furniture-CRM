@@ -34,6 +34,20 @@ test("prefers a mobile as the primary number and dedupes", () => {
   assert.equal(out.phoneType, "MOBILE");
   assert.deepEqual(out.altPhones, ["1412785484"]);
   assert.deepEqual(choosePhones([null, undefined]), { phone: null, phoneType: "UNKNOWN", altPhones: [] });
+  // The Maps number stays primary even when the website lists a mobile.
+  const maps = choosePhones(["0141 278 5484"], ["98286 34545"]);
+  assert.equal(maps.phone, "1412785484");
+  assert.deepEqual(maps.altPhones, ["9828634545"]);
+  // Website-only numbers are used when Maps had none.
+  assert.equal(choosePhones([null], ["98286 34545"]).phone, "9828634545");
+});
+
+test("never guesses WhatsApp for an unspaced 0-prefixed number", () => {
+  // Ahmedabad (STD 79) landline from a website tel: link.
+  assert.equal(parseIndianPhone("07926581235")?.type, "UNKNOWN");
+  assert.equal(parseIndianPhone("07926581235")?.whatsapp, null);
+  assert.equal(parseIndianPhone("(079) 26581235")?.type, "LANDLINE");
+  assert.equal(parseIndianPhone("098290 12345")?.type, "MOBILE");
 });
 
 test("cleans and dedupes emails", () => {

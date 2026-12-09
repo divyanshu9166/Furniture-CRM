@@ -79,6 +79,11 @@ test("builds and validates the Google review link", () => {
   assert.equal(isSafeGoogleReviewUrl("https://www.google.co.in/maps/place/x"), true);
   assert.equal(isSafeGoogleReviewUrl("https://maps.app.goo.gl/abc"), true);
   assert.equal(isSafeGoogleReviewUrl("javascript:alert(1)"), false);
+  assert.equal(isSafeGoogleReviewUrl("https://search.google.com/local/writereview?placeid=x"), true);
+  assert.equal(isSafeGoogleReviewUrl("https://google.com.attacker.io/review"), false);
+  assert.equal(isSafeGoogleReviewUrl("https://google.evil.com/review"), false);
+  assert.equal(isSafeGoogleReviewUrl("https://maps.google.evil.com/x"), false);
+  assert.equal(isSafeGoogleReviewUrl("https://www.google.de/maps"), true);
 });
 
 test("extracts a place id from a pasted value", () => {

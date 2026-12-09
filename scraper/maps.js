@@ -176,7 +176,8 @@ export async function scrapeMaps({ query, maxResults, onPlace, shouldStop = asyn
           await onPlace(place);
         }
       } catch (error) {
-        if (error instanceof BlockedError) throw error;
+        // Blocked pages and CRM ingest failures stop the run; only one broken place page is skipped.
+        if (error instanceof BlockedError || error.ingest) throw error;
         log(`skipped a place: ${error.message}`);
       }
       await sleep(rand(1500, 3500));

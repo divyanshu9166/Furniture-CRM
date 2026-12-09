@@ -14,26 +14,57 @@ function authorized(req: NextRequest) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+// Lenient on purpose: one odd value from a website (a 200-character "tel:"
+// link, a huge address) must not reject the whole batch. Long text is cut,
+// bad list items are dropped.
+const cut = (max: number) =>
+  z
+    .unknown()
+    .transform((v) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null));
+const list = (maxItem: number, maxItems: number) =>
+  z
+    .unknown()
+    .transform((v) =>
+      Array.isArray(v)
+        ? v
+            .filter((x): x is string => typeof x === "string" && x.trim().length > 0 && x.trim().length <= maxItem)
+            .map((x) => x.trim())
+            .slice(0, maxItems)
+        : [],
+    );
+const num = (min: number, max: number) =>
+  z.unknown().transform((v) => (typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? v : null));
+
 const placeSchema = z.object({
-  placeKey: z.string().min(3).max(300),
-  name: z.string().min(1).max(300),
-  mapsCategory: z.string().max(200).nullish(),
-  phone: z.string().max(60).nullish(),
-  website: z.string().max(500).nullish(),
-  address: z.string().max(600).nullish(),
-  rating: z.number().min(0).max(5).nullish(),
-  reviewCount: z.number().int().min(0).nullish(),
-  mapsUrl: z.string().max(2000).nullish(),
-  emails: z.array(z.string().max(320)).max(50).default([]),
-  phones: z.array(z.string().max(60)).max(50).default([]),
+  placeKey: z.string().trim().min(3).max(300),
+  name: z.string().trim().min(1).transform((v) => v.slice(0, 300)),
+  mapsCategory: cut(200),
+  phone: cut(60),
+  website: cut(500),
+  address: cut(600),
+  rating: num(0, 5),
+  reviewCount: num(0, 10_000_000).transform((v) => (v == null ? null : Math.round(v))),
+  mapsUrl: cut(2000),
+  emails: list(320, 50),
+  phones: list(60, 50),
   raw: z.record(z.string(), z.unknown()).optional(),
 });
 
 const bodySchema = z.object({
   searchId: z.number().int().positive(),
   status: z.enum(["RUNNING", "DONE", "FAILED", "BLOCKED"]).optional(),
-  error: z.string().max(1000).nullish(),
-  places: z.array(placeSchema).max(200).default([]),
+  error: cut(1000),
+  places: z
+    .array(z.unknown())
+    .max(200)
+    .default([])
+    // Drop only the places that are unusable (no key or name), keep the rest.
+    .transform((items) =>
+      items.flatMap((item) => {
+        const parsed = placeSchema.safeParse(item);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    ),
 });
 
 /**

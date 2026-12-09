@@ -24,7 +24,7 @@ export async function postIngest(body) {
       const json = await res.json().catch(() => ({}));
       if (res.ok) return json;
       // 4xx other than 429 will not get better by retrying.
-      if (res.status < 500 && res.status !== 429) throw Object.assign(new Error(`CRM rejected ingest: ${res.status} ${json.error || ""}`), { fatal: true });
+      if (res.status < 500 && res.status !== 429) throw Object.assign(new Error(`CRM rejected ingest: ${res.status} ${json.error || ""}`), { fatal: true, ingest: true });
       lastError = new Error(`CRM ingest ${res.status}`);
     } catch (error) {
       if (error.fatal) throw error;
@@ -34,5 +34,5 @@ export async function postIngest(body) {
     }
     await sleep(attempt * 3000);
   }
-  throw lastError;
+  throw Object.assign(lastError ?? new Error("CRM ingest failed"), { ingest: true });
 }

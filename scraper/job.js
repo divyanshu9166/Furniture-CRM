@@ -64,11 +64,26 @@ export function createJobProcessor(connection) {
           say(`website crawl failed for ${place.website}: ${error.message}`);
         }
       }
-      batch.push({ ...place, emails, phones });
+      batch.push({
+        ...place,
+        emails: emails.filter((e) => e.length <= 320).slice(0, 20),
+        phones: phones.map((p) => p.trim()).filter((p) => p && p.length <= 60).slice(0, 20),
+      });
       const key = todayKey();
       await connection.multi().incr(key).expire(key, 2 * 24 * 3600).exec();
       if (batch.length >= BATCH_SIZE) await flush();
     };
+
+    if (await shouldStop()) {
+      await postIngest({
+        searchId,
+        status: "DONE",
+        error: limitHit
+          ? `Not started: daily limit of ${DAILY_PLACE_LIMIT} places reached. Try again tomorrow.`
+          : null,
+      });
+      return;
+    }
 
     try {
       const { scraped } = await scrapeMaps({ query, maxResults, onPlace, shouldStop, log: say });

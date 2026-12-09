@@ -155,6 +155,8 @@ services:
     restart: always
     # Chromium needs more shared memory than Docker's 64 MB default.
     shm_size: "512mb"
+    # Let a running search wrap up on `docker compose stop` (worker waits up to 45 s).
+    stop_grace_period: 60s
     environment:
       REDIS_URL: "redis://redis:6379"
       CRM_API_URL: "http://app:3000"

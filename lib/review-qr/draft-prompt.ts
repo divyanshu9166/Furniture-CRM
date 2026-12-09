@@ -257,7 +257,15 @@ export function buildGoogleReviewUrl(settings: {
   return null;
 }
 
-const GOOGLE_REVIEW_HOSTS = [/^g\.page$/, /^(www\.)?google\.[a-z.]+$/, /^search\.google\.com$/, /^maps\.app\.goo\.gl$/, /^goo\.gl$/, /^maps\.google\.[a-z.]+$/];
+// Google's own country domains only: google.com, google.co.in, google.com.au,
+// google.de ... Anchored so lookalikes such as google.evil.com never match.
+const GOOGLE_DOMAIN = String.raw`google\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})`;
+const GOOGLE_REVIEW_HOSTS = [
+  /^g\.page$/,
+  /^maps\.app\.goo\.gl$/,
+  /^goo\.gl$/,
+  new RegExp(`^(?:www\\.|maps\\.|search\\.)?${GOOGLE_DOMAIN}$`),
+];
 
 /** Only https links on Google hosts may be used as the redirect target. */
 export function isSafeGoogleReviewUrl(value: string): boolean {
