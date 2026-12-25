@@ -18,7 +18,7 @@ test("unwraps Google redirect links and refuses internal sites", async () => {
     "https://dps.edu.in/",
   );
   assert.equal(unwrapGoogleRedirect("school.in"), "https://school.in/");
-  assert.deepEqual(await crawlWebsite("http://127.0.0.1:3000/"), { emails: [], phones: [] });
+  assert.deepEqual(await crawlWebsite("http://127.0.0.1:3000/"), { emails: [], phones: [], text: "" });
 });
 
 function cfEncode(email, key = 0x42) {
@@ -63,6 +63,17 @@ test("extracts from html: mailto, tel, wa.me, cfemail and contact links", () => 
 test("decodes url-encoded mailto links", () => {
   const html = `<a href="mailto:%20info@ccws.org">Mail</a><a href="mailto:a@x.in,%20b@x.in">Both</a>`;
   assert.deepEqual(extractFromHtml(html, "https://ccws.org/").emails.sort(), ["a@x.in", "b@x.in", "info@ccws.org"]);
+});
+
+test("site text skips menus but keeps what the school says", () => {
+  const story = "Our new hostel block for 200 students opens in April. ".repeat(5);
+  const html = `<html><head><title>ABC School</title><meta name="description" content="CBSE school"></head>
+    <body><nav><li>Circulars and notices menu</li></nav><h2>Welcome to ABC School</h2><p>${story}</p>
+    <footer><p>Mail us at info@abc.in for more</p></footer></body></html>`;
+  const out = extractFromHtml(html, "https://abc.in/");
+  assert.match(out.text, /^ABC School\. CBSE school\. Welcome to ABC School\. Our new hostel block/);
+  assert.doesNotMatch(out.text, /Circulars/);
+  assert.deepEqual(out.emails, ["info@abc.in"]);
 });
 
 test("does not glue emails to the next element's text", () => {

@@ -5,12 +5,22 @@ import {
   buildReviewPrompt,
   cleanDraft,
   extractPlaceId,
+  hasExperience,
   fallbackDraft,
   isSafeGoogleReviewUrl,
   normalizeChips,
   pickVariation,
   sanitizeDraftOptions,
 } from "./draft-prompt";
+import {
+  SUGGESTED_REVIEW_TEMPLATE,
+  greetingName,
+  isAccountProblem,
+  isReviewRequestTemplate,
+  phoneKey,
+  reviewLinkBase,
+  withinSendingHours,
+} from "./request-rules";
 
 const allowed = { products: ["School furniture", "Hospital furniture"], highlights: ["Build quality", "On-time delivery"] };
 
@@ -23,8 +33,8 @@ test("only allows configured options into the prompt", () => {
     },
     allowed,
   );
-  assert.deepEqual(out, { product: "School furniture", highlights: ["On-time delivery"], language: "English" });
-  assert.deepEqual(sanitizeDraftOptions(null, allowed), { product: null, highlights: [], language: "English" });
+  assert.deepEqual(out, { product: "School furniture", highlights: ["On-time delivery"], note: null, language: "English" });
+  assert.deepEqual(sanitizeDraftOptions(null, allowed), { product: null, highlights: [], note: null, language: "English" });
   assert.equal(sanitizeDraftOptions({ language: "Hinglish" }, allowed).language, "Hinglish");
 });
 
@@ -51,17 +61,35 @@ test("cleans model output", () => {
   assert.ok(cleanDraft(long).endsWith("."));
 });
 
-test("fallback drafts mention the store and picks", () => {
-  const ctx = { storeName: "Kosmic Furniture", staffName: "Ravi Kumar" };
-  const en = fallbackDraft(ctx, { product: "School furniture", highlights: ["Build quality", "On-time delivery"] }, 1);
-  assert.match(en, /Kosmic Furniture/);
-  assert.match(en, /school furniture/);
-  assert.match(en, /build quality and on-time delivery/);
-  assert.match(fallbackDraft(ctx, { language: "Hindi" }, 2), /Kosmic Furniture/);
-  assert.match(fallbackDraft(ctx, { language: "Hinglish" }, 3), /Kosmic Furniture|shukriya|Dobara/);
-  const variants = new Set(Array.from({ length: 300 }, (_, i) => fallbackDraft({ storeName: "Kosmic" }, {}, i)));
-  assert.ok(variants.size >= 40, `only ${variants.size} fallback variants`);
-  assert.doesNotMatch(fallbackDraft({ storeName: "Kosmic" }, {}, 2), /for our furniture/);
+test("a draft needs something the customer said", () => {
+  assert.equal(hasExperience({}), false);
+  assert.equal(hasExperience({ product: "School furniture" }), false);
+  assert.equal(hasExperience({ highlights: ["Build quality"] }), true);
+  assert.equal(hasExperience(sanitizeDraftOptions({ note: "  ok fine " }, allowed)), true);
+  const long = sanitizeDraftOptions({ note: "a<b>\n".repeat(200) }, allowed).note!;
+  assert.ok(long.length <= 300 && !/[<>\n]/.test(long));
+});
+
+test("prompt keeps criticism and forbids unlisted praise", () => {
+  const prompt = buildReviewPrompt({ storeName: "Kosmic" }, { highlights: ["Build quality"], note: "delivery was late" }, 3);
+  assert.match(prompt, /delivery was late/);
+  assert.match(prompt, /keep the criticism/);
+  assert.match(prompt, /do not mention it at all/);
+});
+
+test("fallback drafts say only what the customer told us", () => {
+  const ctx = { storeName: "Kosmic Furniture" };
+  for (const language of ["English", "Hindi", "Hinglish"] as const) {
+    for (let seed = 0; seed < 400; seed++) {
+      const text = fallbackDraft(ctx, { product: "School furniture", highlights: ["Fair pricing"], language }, seed);
+      assert.match(text, /Kosmic Furniture/);
+      assert.match(text, /fair pricing/i);
+      // Nothing about delivery, quality, staff or coming back unless they said so.
+      assert.doesNotMatch(text, /time|quality|sturdy|team|smooth|again|recommend|क्वालिटी|समय|टीम|dobara/i);
+    }
+  }
+  const own = fallbackDraft(ctx, { note: "Delivery was 4 days late but the desks are good" }, 1);
+  assert.match(own, /Delivery was 4 days late but the desks are good\.$/);
 });
 
 test("builds and validates the Google review link", () => {
@@ -98,4 +126,44 @@ test("extracts a place id from a pasted value", () => {
 test("normalizes chip lists", () => {
   assert.deepEqual(normalizeChips(["  Quality ", "quality", "", 5, "Delivery"]), ["Quality", "Delivery"]);
   assert.deepEqual(normalizeChips("nope", ["A"]), ["A"]);
+});
+
+test("review request template takes exactly a name and a link", () => {
+  const t = { body_text: SUGGESTED_REVIEW_TEMPLATE, category: "MARKETING", header_type: null, header_content: null, buttons: null };
+  assert.equal(isReviewRequestTemplate(t), true);
+  // Meta rejects bodies that start or end with a variable.
+  assert.doesNotMatch(SUGGESTED_REVIEW_TEMPLATE, /^\{\{|\}\}$/);
+  assert.equal(isReviewRequestTemplate({ ...t, body_text: "Hi {{1}}" }), false);
+  assert.equal(isReviewRequestTemplate({ ...t, body_text: "Hi {{1}} {{2}} {{3}} x" }), false);
+  assert.equal(isReviewRequestTemplate({ ...t, header_type: "IMAGE" }), false);
+  assert.equal(isReviewRequestTemplate({ ...t, buttons: [{ type: "URL", url: "https://x.in/{{1}}" }] }), false);
+});
+
+test("messages go out only in the Indian daytime", () => {
+  assert.equal(withinSendingHours(new Date("2026-12-23T04:29:00Z")), false); // 09:59
+  assert.equal(withinSendingHours(new Date("2026-12-23T04:30:00Z")), true); // 10:00
+  assert.equal(withinSendingHours(new Date("2026-12-23T13:29:00Z")), true); // 18:59
+  assert.equal(withinSendingHours(new Date("2026-12-23T13:30:00Z")), false); // 19:00
+});
+
+test("customer links need a public https address", () => {
+  assert.equal(reviewLinkBase("https://crm.example.com/"), "https://crm.example.com");
+  assert.equal(reviewLinkBase("http://crm.example.com"), null);
+  assert.equal(reviewLinkBase("https://localhost:3000"), null);
+  assert.equal(reviewLinkBase(""), null);
+});
+
+test("tells account problems from one customer's problem", () => {
+  assert.equal(isAccountProblem({ skipped: true }), true);
+  assert.equal(isAccountProblem({ error: "token expired", errorCode: 190 }), true);
+  assert.equal(isAccountProblem({ error: "template missing", errorCode: 132001 }), true);
+  assert.equal(isAccountProblem({ error: "undeliverable", errorCode: 131026 }), false);
+  assert.equal(isAccountProblem({ error: "contact phone invalid: 12" }), false);
+});
+
+test("compares phone spellings and greets with the whole name", () => {
+  assert.equal(phoneKey("+91 98765 43210"), phoneKey("9876543210"));
+  assert.notEqual(phoneKey("9876543210"), phoneKey("9176543210"));
+  assert.equal(greetingName("  Delhi  Public School "), "Delhi Public School");
+  assert.equal(greetingName(""), "Sir/Madam");
 });

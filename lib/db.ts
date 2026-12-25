@@ -38,7 +38,10 @@ function shouldRefreshPrismaClient(client: PrismaClient | undefined) {
     typeof client.walkinRequirementSettings === 'undefined' ||
     typeof client.userSectionAccess === 'undefined' ||
     typeof client.reviewQr === 'undefined' ||
-    typeof client.prospect === 'undefined'
+    typeof client.prospect === 'undefined' ||
+    typeof client.prospectWatch === 'undefined' ||
+    typeof client.reviewRequest === 'undefined' ||
+    typeof client.tender === 'undefined'
 }
 
 let prismaClient: PrismaClient = globalForPrisma.prisma ?? createPrismaClient()

@@ -2,7 +2,7 @@
 // Shared by the BullMQ worker (index.js) and local test runs.
 import { BlockedError, scrapeMaps } from "./maps.js";
 import { crawlWebsite } from "./website.js";
-import { postIngest } from "./crm.js";
+import { fetchKnownKeys, postIngest } from "./crm.js";
 
 export const DAILY_PLACE_LIMIT = Math.max(1, Number(process.env.SCRAPER_DAILY_PLACE_LIMIT) || 600);
 const BLOCK_COOLDOWN_HOURS = Math.max(1, Number(process.env.SCRAPER_BLOCK_COOLDOWN_HOURS) || 6);
@@ -18,7 +18,7 @@ function todayKey() {
 /** `connection` is an ioredis client (daily counter + block cooldown). */
 export function createJobProcessor(connection) {
   return async function processJob(job) {
-    const { searchId, query, maxResults } = job.data;
+    const { searchId, query, maxResults, skipKnown = false } = job.data;
     const say = (m) => console.log(`[scraper] search ${searchId}: ${m}`);
 
     const blockedUntil = Number(await connection.get(COOLDOWN_KEY)) || 0;
@@ -57,9 +57,10 @@ export function createJobProcessor(connection) {
     const onPlace = async (place) => {
       let emails = [];
       let phones = [];
+      let siteText = "";
       if (place.website) {
         try {
-          ({ emails, phones } = await crawlWebsite(place.website));
+          ({ emails, phones, text: siteText } = await crawlWebsite(place.website));
         } catch (error) {
           say(`website crawl failed for ${place.website}: ${error.message}`);
         }
@@ -68,6 +69,7 @@ export function createJobProcessor(connection) {
         ...place,
         emails: emails.filter((e) => e.length <= 320).slice(0, 20),
         phones: phones.map((p) => p.trim()).filter((p) => p && p.length <= 60).slice(0, 20),
+        siteText: siteText || null,
       });
       const key = todayKey();
       await connection.multi().incr(key).expire(key, 2 * 24 * 3600).exec();
@@ -78,6 +80,7 @@ export function createJobProcessor(connection) {
       await postIngest({
         searchId,
         status: "DONE",
+        partial: true,
         error: limitHit
           ? `Not started: daily limit of ${DAILY_PLACE_LIMIT} places reached. Try again tomorrow.`
           : null,
@@ -86,15 +89,26 @@ export function createJobProcessor(connection) {
     }
 
     try {
-      const { scraped } = await scrapeMaps({ query, maxResults, onPlace, shouldStop, log: say });
+      const { scraped, known, missed, listComplete } = await scrapeMaps({
+        query,
+        maxResults,
+        onPlace,
+        shouldStop,
+        knownKeys: skipKnown ? fetchKnownKeys : null,
+        log: say,
+      });
       await flush();
       say(`finished, ${scraped} places${cancelled ? " (cancelled)" : ""}`);
       await postIngest({
         searchId,
         status: "DONE",
+        known,
+        listComplete,
+        // A page or two that will not open is normal; many means the list is incomplete.
+        partial: limitHit || cancelled || missed > Math.max(2, (scraped + known) * 0.1),
         error: limitHit
           ? `Stopped early: daily limit of ${DAILY_PLACE_LIMIT} places reached. The rest can be searched tomorrow.`
-          : scraped === 0
+          : scraped + known === 0
             ? "Google Maps returned no results for this search."
             : null,
       });

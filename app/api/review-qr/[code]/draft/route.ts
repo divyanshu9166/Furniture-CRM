@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { rateLimitResponse } from "@/lib/rate-limit";
 import { checkPublicRateLimit, getClientIp } from "@/lib/public-request";
-import { sanitizeDraftOptions } from "@/lib/review-qr/draft-prompt";
-import { bumpReviewQrCounter, generateReviewDraft, loadPublicReviewQr } from "@/lib/review-qr/service";
+import { hasExperience, sanitizeDraftOptions } from "@/lib/review-qr/draft-prompt";
+import { generateReviewDraft, loadPublicReviewQr, trackReviewLink } from "@/lib/review-qr/service";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +23,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ cod
   try {
     body = await req.json();
   } catch {
-    // Empty or invalid body: use defaults.
+    // Handled below: a draft needs something from the customer.
   }
 
   try {
@@ -32,8 +32,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ cod
       return NextResponse.json({ error: "This review code is not active." }, { status: 404, headers: NO_STORE });
     }
     const options = sanitizeDraftOptions(body, { products: qr.products, highlights: qr.highlights });
+    // A personal link is about one known order.
+    if (qr.kind === "request") options.product = qr.products[0];
+    if (!hasExperience(options)) {
+      return NextResponse.json(
+        { error: "Please pick what you liked, or write a few words first." },
+        { status: 400, headers: NO_STORE },
+      );
+    }
     const draft = await generateReviewDraft(qr.ctx, options, { code: qr.code, allowAi: soft.success });
-    after(() => bumpReviewQrCounter(qr.id, "drafts"));
+    after(() => trackReviewLink(qr, "draft"));
     return NextResponse.json({ draft: draft.text }, { headers: NO_STORE });
   } catch (error) {
     console.error("[review-qr] draft failed:", error);

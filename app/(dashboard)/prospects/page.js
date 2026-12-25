@@ -1,11 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx";
 import {
   Ban,
   Bot,
   Building2,
+  CalendarSync,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -19,6 +21,7 @@ import {
   Radar,
   School,
   Search,
+  Sparkles,
   Star,
   ThumbsDown,
   ThumbsUp,
@@ -27,6 +30,24 @@ import {
   GraduationCap,
 } from "lucide-react";
 import {
+  addProspectWatches as addProspectWatchesAction,
+  cancelProspectSearch as cancelProspectSearchAction,
+  convertProspects as convertProspectsAction,
+  exportProspects as exportProspectsAction,
+  getProspectSearches as getProspectSearchesAction,
+  getProspectStaff as getProspectStaffAction,
+  getProspects as getProspectsAction,
+  setProspectStatus as setProspectStatusAction,
+  startProspectSearch as startProspectSearchAction,
+} from "@/app/actions/prospects";
+import { safeActions } from "@/lib/safe-actions";
+import { initiateAICall as initiateAICallAction } from "@/app/actions/calls";
+import { useAlertToast } from "@/components/AlertToastProvider";
+import PitchDialog from "./PitchDialog";
+import WatchPanel from "./WatchPanel";
+
+const {
+  addProspectWatches,
   cancelProspectSearch,
   convertProspects,
   exportProspects,
@@ -35,9 +56,19 @@ import {
   getProspects,
   setProspectStatus,
   startProspectSearch,
-} from "@/app/actions/prospects";
-import { initiateAICall } from "@/app/actions/calls";
-import { useAlertToast } from "@/components/AlertToastProvider";
+  initiateAICall,
+} = safeActions({
+  initiateAICall: initiateAICallAction,
+  addProspectWatches: addProspectWatchesAction,
+  cancelProspectSearch: cancelProspectSearchAction,
+  convertProspects: convertProspectsAction,
+  exportProspects: exportProspectsAction,
+  getProspectSearches: getProspectSearchesAction,
+  getProspectStaff: getProspectStaffAction,
+  getProspects: getProspectsAction,
+  setProspectStatus: setProspectStatusAction,
+  startProspectSearch: startProspectSearchAction,
+});
 
 const CATEGORIES = [
   { key: "SCHOOL", label: "Schools", icon: School, hint: "e.g. CBSE school, international school" },
@@ -69,6 +100,7 @@ const DEFAULT_FILTERS = {
   hasMobile: false,
   minScore: 0,
   searchId: null,
+  onlyNew: false,
   sort: "score",
 };
 const PAGE_SIZE = 50;
@@ -99,13 +131,30 @@ function dialable(p) {
   return e164(p) || p;
 }
 
+// useSearchParams needs a Suspense boundary at build time.
 export default function ProspectsPage() {
+  return (
+    <Suspense fallback={null}>
+      <FromLink />
+    </Suspense>
+  );
+}
+
+/** Remounts with the right filter when an alert (?new=1) is opened, even from this page. */
+function FromLink() {
+  const onlyNew = useSearchParams().get("new") === "1";
+  return <Prospects key={String(onlyNew)} openedFromAlert={onlyNew} />;
+}
+
+function Prospects({ openedFromAlert }) {
   const { notify } = useAlertToast();
+  const [watchVersion, setWatchVersion] = useState(0);
+  const [pitchFor, setPitchFor] = useState(null);
   const [form, setForm] = useState({ category: "SCHOOL", keyword: "", cities: "", maxResults: 40 });
   const [starting, setStarting] = useState(false);
   const [searches, setSearches] = useState([]);
   const [workerOnline, setWorkerOnline] = useState(null);
-  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const [filters, setFilters] = useState({ ...DEFAULT_FILTERS, onlyNew: openedFromAlert });
   const [page, setPage] = useState(1);
   const [data, setData] = useState({ rows: [], total: 0, cities: [], counts: {} });
   const [loading, setLoading] = useState(true);
@@ -128,9 +177,13 @@ export default function ProspectsPage() {
     return res.success ? res.data.searches : [];
   }, []);
 
+  const latestLoad = useRef(0);
   const loadProspects = useCallback(async (f = filtersRef.current, p = 1) => {
+    const id = ++latestLoad.current;
     setLoading(true);
     const res = await getProspects({ ...f, page: p, pageSize: PAGE_SIZE });
+    // A slower, older answer must not replace the list for the current filters.
+    if (id !== latestLoad.current) return;
     setLoading(false);
     if (!res.success) return setError(res.error);
     setError("");
@@ -164,12 +217,26 @@ export default function ProspectsPage() {
     setFilters((f) => ({ ...f, ...patch }));
   };
 
-  const start = async (e) => {
-    e.preventDefault();
-    const cities = form.cities
+  const formCities = () =>
+    form.cities
       .split(/[,\n]/)
       .map((c) => c.trim())
       .filter(Boolean);
+
+  const repeatWeekly = async () => {
+    const cities = formCities();
+    if (!cities.length) return notify("Add at least one city", { variant: "danger" });
+    setStarting(true);
+    const res = await addProspectWatches({ category: form.category, keyword: form.keyword, cities });
+    setStarting(false);
+    if (!res.success) return notify(res.error, { variant: "danger" });
+    notify("Saved. The first run is tonight; you will be alerted when someone new shows up after that.", { variant: "success" });
+    setWatchVersion((v) => v + 1);
+  };
+
+  const start = async (e) => {
+    e.preventDefault();
+    const cities = formCities();
     if (!cities.length) return notify("Add at least one city", { variant: "danger" });
     setStarting(true);
     const res = await startProspectSearch({
@@ -353,10 +420,20 @@ export default function ProspectsPage() {
             Find prospects
           </button>
         </div>
+        <button
+          type="button"
+          onClick={repeatWeekly}
+          disabled={starting}
+          className="flex items-center gap-2 text-sm font-medium text-accent hover:underline disabled:opacity-60"
+        >
+          <CalendarSync className="w-4 h-4" /> Repeat this search every week and tell me who is new
+        </button>
         <p className="text-xs text-muted">
           Each result takes a few seconds: the scraper goes slowly so Google does not block it. 40 results ≈ 3-5 minutes per city.
         </p>
       </form>
+
+      <WatchPanel version={watchVersion} />
 
       {searches.length > 0 && (
         <div className="glass-card overflow-hidden">
@@ -416,7 +493,15 @@ export default function ProspectsPage() {
         </div>
       )}
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+        <button
+          type="button"
+          onClick={() => setFilter({ ...DEFAULT_FILTERS, onlyNew: true })}
+          className={`glass-card p-4 text-left ${filters.onlyNew ? "ring-2 ring-accent" : ""}`}
+        >
+          <p className="text-xs text-muted mb-1">First seen lately</p>
+          <p className="text-2xl font-bold text-accent">{data.counts.ARRIVALS ?? 0}</p>
+        </button>
         {[
           ["New", "NEW"],
           ["Shortlisted", "SHORTLISTED"],
@@ -426,8 +511,8 @@ export default function ProspectsPage() {
           <button
             key={key}
             type="button"
-            onClick={() => setFilter({ status: key })}
-            className={`glass-card p-4 text-left ${filters.status === key ? "ring-2 ring-accent" : ""}`}
+            onClick={() => setFilter({ status: key, onlyNew: false })}
+            className={`glass-card p-4 text-left ${filters.status === key && !filters.onlyNew ? "ring-2 ring-accent" : ""}`}
           >
             <p className="text-xs text-muted mb-1">{label}</p>
             <p className="text-2xl font-bold text-foreground">{data.counts[key] ?? 0}</p>
@@ -490,6 +575,15 @@ export default function ProspectsPage() {
             Has mobile
           </label>
         </div>
+
+        {filters.onlyNew && (
+          <div className="px-4 py-2 border-b border-border bg-accent-light text-sm flex items-center justify-between gap-3">
+            <span>Not seen on Google Maps in earlier weeks. Some are newly opened, some were just listed late: check before calling.</span>
+            <button type="button" onClick={() => setFilter({ onlyNew: false })} className="text-accent flex items-center gap-1 shrink-0">
+              <X className="w-4 h-4" /> Clear
+            </button>
+          </div>
+        )}
 
         {viewingSearch && (
           <div className="px-4 py-2 border-b border-border bg-accent-light text-sm flex items-center justify-between">
@@ -559,6 +653,7 @@ export default function ProspectsPage() {
                     <p className="font-medium text-foreground truncate" title={r.name}>
                       {r.name}
                     </p>
+                    {r.newArrivalAt && <span className="badge bg-accent-light text-accent">first seen {timeAgo(r.newArrivalAt)}</span>}
                     <p className="text-xs text-muted truncate">
                       {r.mapsCategory || CATEGORY_LABEL[r.category]}
                       {r.rating != null && (
@@ -631,6 +726,15 @@ export default function ProspectsPage() {
                   </td>
                   <td>
                     <div className="flex justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setPitchFor(r)}
+                        title={r.contactedAt ? "Message (already opened to send)" : "Write a message for them"}
+                        aria-label={`Write a message for ${r.name}`}
+                        className={`p-2 rounded-lg hover:bg-surface-hover ${r.contactedAt ? "text-success" : "text-accent"}`}
+                      >
+                        <Sparkles className="w-4 h-4" />
+                      </button>
                       {r.phone && r.phoneType === "MOBILE" && (
                         <a
                           href={`https://wa.me/91${r.phone}`}
@@ -707,6 +811,10 @@ export default function ProspectsPage() {
           </div>
         </div>
       </div>
+
+      {pitchFor && (
+        <PitchDialog key={pitchFor.id} prospect={pitchFor} onClose={() => setPitchFor(null)} onChanged={() => loadProspects(filters, page)} />
+      )}
 
       {convertOpen && (
         <ConvertDialog

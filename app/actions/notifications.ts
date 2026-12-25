@@ -12,6 +12,8 @@ const alertSection = {
   field_visit: "custom-orders",
   purchase_order: "purchases",
   financial_alert: "financials",
+  new_prospects: "prospects",
+  new_tenders: "tenders",
 } satisfies Record<string, Section>;
 
 async function alertTypes() {
@@ -24,7 +26,7 @@ async function alertTypes() {
 
 type NotificationItem = {
   id: string
-  type: 'conversation' | 'followup' | 'invoice' | 'stock_alert' | 'field_visit' | 'purchase_order' | 'financial_alert'
+  type: 'conversation' | 'followup' | 'invoice' | 'stock_alert' | 'field_visit' | 'purchase_order' | 'financial_alert' | 'new_prospects' | 'new_tenders'
   title: string
   subtitle: string
   date: string
@@ -135,7 +137,7 @@ export async function getTopNotifications() {
 
   const notificationItems: NotificationItem[] = unreadNotifications.map(n => ({
     id: `notification-${n.id}`,
-    type: n.type as 'stock_alert' | 'field_visit' | 'purchase_order' | 'financial_alert',
+    type: n.type as NotificationItem['type'],
     title: n.title,
     subtitle: n.subtitle,
     date: n.createdAt.toISOString(),

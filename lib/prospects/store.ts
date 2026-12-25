@@ -2,6 +2,7 @@ import "server-only";
 import type { Prisma, ProspectCategory, ProspectSearchStatus } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { PROSPECT_LEAD_SOURCE } from "@/lib/lead-sources";
+import { finishWatchRun } from "@/lib/prospects/watch";
 import { choosePhones, cleanEmails, parseAddress, scoreProspect } from "@/lib/prospects/normalize";
 
 export interface ScrapedPlace {
@@ -16,6 +17,7 @@ export interface ScrapedPlace {
   mapsUrl?: string | null;
   emails: string[];
   phones: string[];
+  siteText?: string | null;
   raw?: Record<string, unknown>;
 }
 
@@ -96,6 +98,7 @@ export async function ingestScrapedPlaces(searchId: number, places: ScrapedPlace
       reviewCount,
       mapsUrl: place.mapsUrl?.slice(0, 2000) || existing?.mapsUrl || null,
       score,
+      siteText: place.siteText || existing?.siteText || null,
       rawPayload: (place.raw ?? undefined) as Prisma.InputJsonValue | undefined,
     };
 
@@ -124,14 +127,15 @@ const TERMINAL: ProspectSearchStatus[] = ["DONE", "FAILED", "BLOCKED", "CANCELLE
 
 export async function updateSearchStatus(
   searchId: number,
-  update: { status?: Exclude<ProspectSearchStatus, "QUEUED" | "CANCELLED">; error?: string | null; found: number; created: number },
+  update: { status?: Exclude<ProspectSearchStatus, "QUEUED" | "CANCELLED">; error?: string | null; found: number; created: number; partial?: boolean; listComplete?: boolean },
 ) {
   const exists = await prisma.prospectSearch.findUnique({ where: { id: searchId }, select: { id: true } });
   if (!exists) return null;
+  let finished = false;
   if (update.status) {
     // Conditional write: a search cancelled (or finished) in the meantime is never reopened.
     const terminal = TERMINAL.includes(update.status);
-    await prisma.prospectSearch.updateMany({
+    const { count } = await prisma.prospectSearch.updateMany({
       where: { id: searchId, status: { notIn: TERMINAL } },
       data: {
         status: update.status,
@@ -139,6 +143,8 @@ export async function updateSearchStatus(
         ...(terminal ? { finishedAt: new Date() } : {}),
       },
     });
+    // True for exactly one caller, even if the scraper repeats its last message.
+    finished = update.status === "DONE" && count === 1;
     if (update.status === "RUNNING") {
       await prisma.prospectSearch.updateMany({
         where: { id: searchId, startedAt: null },
@@ -146,10 +152,18 @@ export async function updateSearchStatus(
       });
     }
   }
-  return prisma.prospectSearch.update({
+  const search = await prisma.prospectSearch.update({
     where: { id: searchId },
     data: { foundCount: { increment: update.found }, newCount: { increment: update.created } },
   });
+  if (finished && search.watchId) {
+    try {
+      await finishWatchRun({ ...search, watchId: search.watchId, partial: Boolean(update.partial), listComplete: update.listComplete !== false });
+    } catch (error) {
+      console.error("[prospects] weekly search follow-up failed:", error);
+    }
+  }
+  return search;
 }
 
 function buildLeadNotes(p: {

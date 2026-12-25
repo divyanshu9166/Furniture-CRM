@@ -38,6 +38,7 @@ import {
   Instagram,
   Star,
   Radar,
+  Gavel,
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { useSession } from '@/components/AuthProvider';
@@ -55,6 +56,7 @@ const navItems = [
   { href: '/follow-ups', label: 'Follow-ups', icon: CalendarClock },
   { href: '/indiamart-leads', label: 'IndiaMART Leads', icon: Building2, roles: ['ADMIN', 'MANAGER'] },
   { href: '/prospects', label: 'Prospects', icon: Radar, roles: ['ADMIN', 'MANAGER'] },
+  { href: '/tenders', label: 'Tender Radar', icon: Gavel, roles: ['ADMIN', 'MANAGER'] },
   { href: '/staff', label: 'Staff', icon: UsersRound, roles: ['ADMIN', 'MANAGER'] },
   { href: '/appointments', label: 'Appointments', icon: Calendar },
   { href: '/inventory', label: 'Inventory', icon: Package },

@@ -18,7 +18,7 @@
     "test:email": "tsx --test lib/email-senders.test.ts lib/email-delivery.test.ts lib/email-audience.test.ts lib/email-content.test.ts lib/smtp-safety.test.ts",
     "test:whatsapp-inbox": "tsx --test lib/whatsapp/inbox-state.test.ts",
     "test:whatsapp": "vitest run && tsx --test lib/whatsapp/inbox-state.test.ts",
-    "test:prospects": "tsx --test lib/prospects/*.test.ts lib/review-qr/*.test.ts && npm --prefix scraper test",
+    "test:prospects": "tsx --test lib/prospects/*.test.ts lib/review-qr/*.test.ts lib/tenders/*.test.ts && npm --prefix scraper test",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate deploy",

@@ -9,13 +9,24 @@ export function assertCrmConfig() {
 }
 
 /** Returns the CRM's JSON reply ({ ok, cancelled, ... }). Retries transient failures. */
-export async function postIngest(body) {
+export function postIngest(body) {
+  return post("/api/prospects/ingest", body);
+}
+
+/** Which of these place keys the CRM already has. */
+export async function fetchKnownKeys(keys) {
+  if (!keys.length) return new Set();
+  const res = await post("/api/prospects/ingest/known", { keys });
+  return new Set(Array.isArray(res.known) ? res.known : []);
+}
+
+async function post(path, body) {
   let lastError;
   for (let attempt = 1; attempt <= 4; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30_000);
     try {
-      const res = await fetch(`${CRM_API_URL}/api/prospects/ingest`, {
+      const res = await fetch(`${CRM_API_URL}${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-api-secret": CRM_API_SECRET },
         body: JSON.stringify(body),

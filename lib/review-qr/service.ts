@@ -1,9 +1,8 @@
 import "server-only";
-import { createHash, randomBytes, randomInt } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { prisma } from "@/lib/db";
-import { redis } from "@/lib/redis";
 import { geminiChat } from "@/lib/ai-agent/gemini";
-import { checkPublicRateLimit, withTimeout } from "@/lib/public-request";
+import { checkPublicRateLimit } from "@/lib/public-request";
 import {
   DEFAULT_REVIEW_HIGHLIGHTS,
   DEFAULT_REVIEW_PRODUCTS,
@@ -17,14 +16,8 @@ import {
 } from "@/lib/review-qr/draft-prompt";
 
 export const REVIEW_QR_CODE_RE = /^[A-Za-z0-9]{6,32}$/;
-const POOL_SIZE = 6;
-// Bump when the prompt changes so pooled drafts written with the old prompt retire.
-const PROMPT_VERSION = 2;
-// Paid Gemini calls allowed per QR code per hour (live drafts + pool refills).
+// Paid Gemini calls allowed per QR code per hour.
 const AI_DRAFTS_PER_CODE_PER_HOUR = Math.max(1, Number(process.env.REVIEW_AI_DRAFTS_PER_HOUR) || 120);
-const POOL_TTL_SECONDS = 7 * 24 * 3600;
-const REDIS_TIMEOUT_MS = 800;
-
 const CODE_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export function newReviewQrCode(length = 8): string {
@@ -33,6 +26,8 @@ export function newReviewQrCode(length = 8): string {
 }
 
 export interface PublicReviewQr {
+  /** "qr" = printed code; "request" = a customer's personal link after delivery. */
+  kind: "qr" | "request";
   id: number;
   code: string;
   ctx: DraftContext;
@@ -45,11 +40,12 @@ export interface PublicReviewQr {
 /** Everything the public page may know. Never return other settings. */
 export async function loadPublicReviewQr(code: string): Promise<PublicReviewQr | null> {
   if (!REVIEW_QR_CODE_RE.test(code)) return null;
-  const [qr, settings] = await Promise.all([
+  const [qr, request, settings] = await Promise.all([
     prisma.reviewQr.findUnique({
       where: { code },
-      select: { id: true, code: true, active: true, staff: { select: { name: true } } },
+      select: { id: true, active: true, staff: { select: { name: true } } },
     }),
+    prisma.reviewRequest.findUnique({ where: { token: code }, select: { id: true, itemName: true } }),
     prisma.storeSettings.findFirst({
       where: { id: 1 },
       select: {
@@ -63,18 +59,22 @@ export async function loadPublicReviewQr(code: string): Promise<PublicReviewQr |
       },
     }),
   ]);
-  if (!qr || !qr.active) return null;
+  const source = qr?.active ? qr : request;
+  if (!source) return null;
+  const isRequest = source === request;
   const highlights = normalizeChips(settings?.reviewHighlights);
   const products = normalizeChips(settings?.reviewProducts);
   return {
-    id: qr.id,
-    code: qr.code,
+    kind: isRequest ? "request" : "qr",
+    id: source.id,
+    code,
     ctx: {
       storeName: settings?.storeName || "Furniture Store",
       businessContext: settings?.reviewContext || null,
-      staffName: qr.staff?.name || null,
+      staffName: (!isRequest && qr?.staff?.name) || null,
     },
-    products: products.length ? products : DEFAULT_REVIEW_PRODUCTS,
+    // A personal link is about one delivered order, so there is nothing to choose.
+    products: isRequest && request ? [request.itemName] : products.length ? products : DEFAULT_REVIEW_PRODUCTS,
     highlights: highlights.length ? highlights : DEFAULT_REVIEW_HIGHLIGHTS,
     logo: settings?.logo || null,
     reviewUrl: settings ? buildGoogleReviewUrl(settings) : null,
@@ -82,7 +82,7 @@ export async function loadPublicReviewQr(code: string): Promise<PublicReviewQr |
 }
 
 /**
- * Caps paid Gemini calls per QR code per hour (live drafts + pool refills), so
+ * Caps paid Gemini calls per QR code per hour so
  * someone hammering one printed code cannot run up the AI bill. Over the cap,
  * customers still get a template draft.
  */
@@ -97,7 +97,7 @@ async function withinAiBudget(code: string) {
 /**
  * One fresh draft. Falls back to a template so the customer is never stuck.
  * `budgetMs` caps the total wait: a customer is standing there with their
- * phone (live), while the background pool refill can afford to wait longer.
+ * phone.
  */
 export async function generateReviewDraft(
   ctx: DraftContext,
@@ -128,7 +128,7 @@ export async function generateReviewDraft(
       const raw = await geminiChat({
         prompt: buildReviewPrompt(ctx, opts, seed + attempt),
         maxTokens: 400,
-        temperature: 0.95,
+        temperature: 0.7,
         topP: 0.95,
         timeoutMs: remaining,
       });
@@ -146,62 +146,17 @@ export async function generateReviewDraft(
   return { text: fallbackDraft(ctx, opts, seed), source: "fallback" };
 }
 
-// ── Pre-generated pool for the default (no options) draft ────────────────────
-// The key includes a hash of the business context so editing settings or the
-// QR's staff member naturally retires the old pool.
-
-function poolKey(qr: PublicReviewQr) {
-  const hash = createHash("sha1").update(JSON.stringify([PROMPT_VERSION, qr.ctx])).digest("hex").slice(0, 12);
-  return `review-qr:pool:${qr.code}:${hash}`;
-}
-
-/**
- * Pop a ready draft, or generate one when the pool is empty or Redis is down.
- * `allowAi: false` (caller over its soft limit) still serves pooled drafts.
- */
-export async function takeDefaultDraft(qr: PublicReviewQr, { allowAi = true }: { allowAi?: boolean } = {}) {
+/** Best-effort statistics: never fails the customer's request. */
+export async function trackReviewLink(qr: Pick<PublicReviewQr, "kind" | "id">, event: "open" | "draft" | "click") {
   try {
-    const pooled = await withTimeout(redis.lpop(poolKey(qr)), REDIS_TIMEOUT_MS);
-    if (pooled) return { text: pooled, source: "ai" as const };
-  } catch {
-    // Redis unavailable: generate live.
-  }
-  return generateReviewDraft(qr.ctx, {}, { code: qr.code, allowAi });
-}
-
-// Delete the lock only if we still own it (it may have expired and been retaken).
-const RELEASE_LOCK = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
-
-/** Top the pool back up. Safe to call often: a lock prevents pile-ups. */
-export async function refillDraftPool(qr: PublicReviewQr) {
-  const key = poolKey(qr);
-  const lockKey = `review-qr:refill:${qr.code}`;
-  const token = randomBytes(12).toString("hex");
-  try {
-    // Longer than a full refill (POOL_SIZE drafts x 30 s budget).
-    const locked = await withTimeout(redis.set(lockKey, token, "EX", 300, "NX"), REDIS_TIMEOUT_MS);
-    if (locked !== "OK") return;
-    try {
-      const size = await withTimeout(redis.llen(key), REDIS_TIMEOUT_MS);
-      for (let i = size; i < POOL_SIZE; i++) {
-        const draft = await generateReviewDraft(qr.ctx, {}, { budgetMs: 30_000, code: qr.code });
-        // Only pool real AI drafts; templates are cheap to make live.
-        if (draft.source !== "ai") break;
-        await withTimeout(redis.rpush(key, draft.text), REDIS_TIMEOUT_MS);
-      }
-      await withTimeout(redis.expire(key, POOL_TTL_SECONDS), REDIS_TIMEOUT_MS);
-    } finally {
-      await withTimeout(redis.eval(RELEASE_LOCK, 1, lockKey, token), REDIS_TIMEOUT_MS).catch(() => undefined);
+    if (qr.kind === "qr") {
+      const field = { open: "scans", draft: "drafts", click: "clicks" }[event];
+      await prisma.reviewQr.update({ where: { id: qr.id }, data: { [field]: { increment: 1 } } });
+    } else if (event !== "draft") {
+      const field = event === "open" ? "openedAt" : "clickedAt";
+      await prisma.reviewRequest.updateMany({ where: { id: qr.id, [field]: null }, data: { [field]: new Date() } });
     }
   } catch (error) {
-    console.warn("[review-qr] pool refill skipped:", error instanceof Error ? error.message : error);
-  }
-}
-
-export async function bumpReviewQrCounter(id: number, field: "scans" | "drafts" | "clicks") {
-  try {
-    await prisma.reviewQr.update({ where: { id }, data: { [field]: { increment: 1 } } });
-  } catch (error) {
-    console.warn(`[review-qr] could not count ${field}:`, error instanceof Error ? error.message : error);
+    console.warn(`[review-qr] could not count ${event}:`, error instanceof Error ? error.message : error);
   }
 }

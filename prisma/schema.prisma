@@ -104,6 +104,7 @@ model Contact {
   reviews       Review[]
   dailyPayments DailyPayment[]
   followUpEntries FollowUpEntry[]
+  reviewRequests  ReviewRequest[]
 
   @@index([email])
   @@index([emailSubscribed])
@@ -879,6 +880,36 @@ model ReviewQr {
   @@index([staffId])
 }
 
+enum ReviewRequestStatus {
+  SENDING
+  SENT
+  SKIPPED
+  FAILED
+}
+
+// One review request per delivered order. `token` is the code in the customer's
+// personal /review/<token> link.
+model ReviewRequest {
+  id           Int                 @id @default(autoincrement())
+  token        String              @unique
+  orderKey     String              @unique // "order:12" | "custom:5" — the claim that stops double sends
+  contactId    Int
+  contact      Contact             @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  customerName String
+  phone        String
+  itemName     String
+  status       ReviewRequestStatus @default(SENDING)
+  error        String?
+  sentAt       DateTime?
+  openedAt     DateTime?
+  clickedAt    DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  @@index([contactId, createdAt])
+  @@index([status])
+}
+
 // ─── PROSPECTING (Google Maps lead scraper) ──────────
 
 enum ProspectCategory {
@@ -910,6 +941,26 @@ enum ProspectPhoneType {
   UNKNOWN
 }
 
+// A search repeated every week. The first complete run is the baseline; places
+// first seen in a later run are flagged as new arrivals.
+model ProspectWatch {
+  id          Int              @id @default(autoincrement())
+  category    ProspectCategory
+  keyword     String           @default("")
+  city        String
+  active      Boolean          @default(true)
+  baselineAt  DateTime?
+  nextRunAt   DateTime         @default(now())
+  createdById Int?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  searches ProspectSearch[]
+
+  @@unique([category, keyword, city])
+  @@index([active, nextRunAt])
+}
+
 model ProspectSearch {
   id          Int                  @id @default(autoincrement())
   category    ProspectCategory
@@ -921,6 +972,8 @@ model ProspectSearch {
   newCount    Int                  @default(0)
   error       String?
   createdById Int?
+  watchId     Int?
+  watch       ProspectWatch?       @relation(fields: [watchId], references: [id], onDelete: SetNull)
   startedAt   DateTime?
   finishedAt  DateTime?
   createdAt   DateTime             @default(now())
@@ -930,6 +983,7 @@ model ProspectSearch {
 
   @@index([status])
   @@index([createdAt])
+  @@index([watchId])
 }
 
 model Prospect {
@@ -954,6 +1008,11 @@ model Prospect {
   status       ProspectStatus    @default(NEW)
   notes        String?
   rawPayload   Json?
+  siteText     String? // excerpt of the institution's own website, used for the pitch
+  newArrivalAt DateTime? // first seen by a weekly watch after its baseline
+  pitch        Json? // {subject, email, whatsapp, evidence, source, language}
+  pitchAt      DateTime?
+  contactedAt  DateTime?
   searchId     Int?
   search       ProspectSearch?   @relation(fields: [searchId], references: [id], onDelete: SetNull)
   leadId       Int?              @unique
@@ -966,6 +1025,50 @@ model Prospect {
   @@index([city])
   @@index([score])
   @@index([searchId])
+  @@index([newArrivalAt])
+}
+
+// ─── TENDER RADAR (GeM public bids) ──────────────────
+
+enum TenderStatus {
+  NEW
+  INTERESTED
+  APPLIED
+  IGNORED
+}
+
+model Tender {
+  id         Int          @id @default(autoincrement())
+  externalId String       @unique // "gem:<bid id>"
+  bidNumber  String
+  title      String
+  quantity   Int?
+  ministry   String?
+  department String?
+  startDate  DateTime?
+  endDate    DateTime
+  url        String
+  highValue  Boolean      @default(false)
+  score      Int          @default(0)
+  matched    String[]     @default([]) // furniture words that matched
+  status     TenderStatus @default(NEW)
+  notes      String?
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  @@index([status, endDate])
+  @@index([score])
+}
+
+model TenderRadarState {
+  id            Int       @id @default(1)
+  enabled       Boolean   @default(false)
+  keywords      Json      @default("[]")
+  runningSince  DateTime?
+  lastSuccessAt DateTime?
+  lastFullAt    DateTime? // last scan of every open bid, not only recent ones
+  lastError     String?
+  updatedAt     DateTime  @updatedAt
 }
 
 // ─── MARKETING CAMPAIGNS ─────────────────────────────
@@ -1049,6 +1152,13 @@ model StoreSettings {
   reviewContext    String? // what the business does, fed to the AI review drafter
   reviewHighlights Json    @default("[]") // ["Quality", "Delivery", ...] chips on the public page
   reviewProducts   Json    @default("[]") // ["School furniture", ...] chips on the public page
+  // WhatsApp review request after delivery
+  reviewRequestEnabled    Boolean   @default(false)
+  reviewRequestSince      DateTime? // only deliveries after this moment get a request
+  reviewRequestTemplate   String? // approved Meta template: {{1}} = name, {{2}} = review link
+  reviewRequestLanguage   String?
+  reviewRequestDelayHours Int       @default(24)
+  reviewRequestLastError  String? // why the last hourly run could not send (account problems)
   updatedAt      DateTime @updatedAt
 }
 

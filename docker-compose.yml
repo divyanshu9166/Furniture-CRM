@@ -67,6 +67,7 @@ services:
       NEXT_PUBLIC_APP_URL: "https://${DOMAIN:-crm.kosmicfurniture.com}"
       CRM_API_SECRET: "${CRM_API_SECRET}"
       PROSPECT_DAILY_SEARCH_LIMIT: "${PROSPECT_DAILY_SEARCH_LIMIT:-40}"
+      REVIEW_AI_DRAFTS_PER_HOUR: "${REVIEW_AI_DRAFTS_PER_HOUR:-120}"
       # Meta signs WhatsApp webhook POST bodies with this App Secret.
       # Required in production to reject forged webhook requests.
       META_APP_SECRET: "${META_APP_SECRET}"

@@ -1,18 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { isScraperRequest } from "@/lib/prospects/scraper-auth";
 import { ingestScrapedPlaces, updateSearchStatus } from "@/lib/prospects/store";
 
 export const dynamic = "force-dynamic";
-
-function authorized(req: NextRequest) {
-  const expected = process.env.CRM_API_SECRET;
-  const got = req.headers.get("x-api-secret");
-  if (!expected || !got) return false;
-  const a = Buffer.from(expected);
-  const b = Buffer.from(got);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
 
 // Lenient on purpose: one odd value from a website (a 200-character "tel:"
 // link, a huge address) must not reject the whole batch. Long text is cut,
@@ -20,7 +11,8 @@ function authorized(req: NextRequest) {
 const cut = (max: number) =>
   z
     .unknown()
-    .transform((v) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null));
+    // Postgres refuses NUL characters, which some broken websites contain.
+    .transform((v) => (typeof v === "string" && v.trim() ? v.split("\u0000").join("").trim().slice(0, max) : null));
 const list = (maxItem: number, maxItems: number) =>
   z
     .unknown()
@@ -47,6 +39,7 @@ const placeSchema = z.object({
   mapsUrl: cut(2000),
   emails: list(320, 50),
   phones: list(60, 50),
+  siteText: cut(8000),
   raw: z.record(z.string(), z.unknown()).optional(),
 });
 
@@ -54,6 +47,12 @@ const bodySchema = z.object({
   searchId: z.number().int().positive(),
   status: z.enum(["RUNNING", "DONE", "FAILED", "BLOCKED"]).optional(),
   error: cut(1000),
+  // Places the scraper saw but skipped because the CRM already has them.
+  known: num(0, 1000),
+  // The run stopped early (daily cap, broken pages), so the list is incomplete.
+  partial: z.boolean().optional(),
+  // false = Google stopped loading results before the end of the list.
+  listComplete: z.boolean().optional(),
   places: z
     .array(z.unknown())
     .max(200)
@@ -73,7 +72,7 @@ const bodySchema = z.object({
  * status updates for a ProspectSearch.
  */
 export async function POST(req: NextRequest) {
-  if (!authorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!isScraperRequest(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   let json: unknown;
   try {
@@ -87,9 +86,16 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { searchId, status, error, places } = parsed.data;
+    const { searchId, status, error, places, known, partial, listComplete } = parsed.data;
     const result = places.length ? await ingestScrapedPlaces(searchId, places) : { found: 0, created: 0 };
-    const search = await updateSearchStatus(searchId, { status, error: error ?? null, ...result });
+    const search = await updateSearchStatus(searchId, {
+      status,
+      error: error ?? null,
+      partial,
+      listComplete,
+      found: result.found + Math.round(known ?? 0),
+      created: result.created,
+    });
     if (!search) return NextResponse.json({ error: "Search not found" }, { status: 404 });
     // Tell the scraper to stop when the user cancelled the search.
     return NextResponse.json({ ok: true, ...result, cancelled: search.status === "CANCELLED" });

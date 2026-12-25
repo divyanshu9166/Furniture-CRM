@@ -147,18 +147,19 @@ export function unwrapGoogleRedirect(value) {
   }
 }
 
-/** Returns { emails: string[], phones: string[] } found on the site. */
+/** Returns { emails: string[], phones: string[], text: string } found on the site. */
 export async function crawlWebsite(website) {
   const result = { emails: new Set(), phones: new Set() };
+  const texts = [];
   let start;
   try {
     const unwrapped = unwrapGoogleRedirect(website);
-    if (!unwrapped) return { emails: [], phones: [] };
+    if (!unwrapped) return { emails: [], phones: [], text: "" };
     start = new URL(unwrapped);
   } catch {
-    return { emails: [], phones: [] };
+    return { emails: [], phones: [], text: "" };
   }
-  if (SKIP_HOSTS.test(start.hostname)) return { emails: [], phones: [] };
+  if (SKIP_HOSTS.test(start.hostname)) return { emails: [], phones: [], text: "" };
 
   const queue = [start.toString()];
   const seen = new Set();
@@ -174,14 +175,17 @@ export async function crawlWebsite(website) {
     const found = extractFromHtml(page.html, page.url);
     found.emails.forEach((e) => result.emails.add(e));
     found.phones.forEach((p) => result.phones.add(p));
-    for (const link of found.contactLinks.slice(0, 3)) if (!seen.has(link)) queue.push(link);
+    // Up to 2500 characters per page, so one long page cannot crowd out the rest.
+    if (found.text) texts.push(found.text.slice(0, 2500));
+    // One contact page, then pages that describe the place (sorted that way).
+    const info = found.contactLinks.filter((l) => !/contact|reach|touch|enquir/i.test(l));
+    const contact = found.contactLinks.filter((l) => !info.includes(l));
+    for (const link of [...contact.slice(0, 1), ...info.slice(0, 2)]) if (!seen.has(link)) queue.push(link);
     if (!addedFallbacks && pages === 1 && !found.contactLinks.length) {
       addedFallbacks = true;
       const origin = new URL(page.url).origin;
       for (const p of FALLBACK_PATHS.slice(0, 2)) queue.push(origin + p);
     }
-    // Enough to reach them: stop early and go easy on small school servers.
-    if (result.emails.size >= 3) break;
   }
-  return { emails: [...result.emails].slice(0, 8), phones: [...result.phones].slice(0, 8) };
+  return { emails: [...result.emails].slice(0, 8), phones: [...result.phones].slice(0, 8), text: texts.join("\n").slice(0, 7500) };
 }

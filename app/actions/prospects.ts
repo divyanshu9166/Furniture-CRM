@@ -4,16 +4,24 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import type { Prisma, ProspectCategory } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { requireSection } from "@/lib/section-access";
 import { resolveWorkspaceUserId } from "@/lib/workspace";
 import { getProspectScrapeQueue } from "@/lib/queues/jobs";
-import { buildMapsQuery } from "@/lib/prospects/normalize";
+import { generatePitch, savePitch } from "@/lib/prospects/pitch-service";
+import { PITCH_LANGUAGES, type Pitch } from "@/lib/prospects/pitch";
+import {
+  DAILY_SEARCH_LIMIT,
+  isScraperOnline,
+  queueSearch,
+  reconcileOpenSearches,
+  remainingSearches,
+  searchJobId,
+  withQueueTimeout,
+} from "@/lib/prospects/search-queue";
 import { convertProspectsToLeads } from "@/lib/prospects/store";
 
 type Result<T = undefined> = { success: true; data: T } | { success: false; error: string };
-
-const QUEUE_TIMEOUT_MS = 8_000;
-const DAILY_SEARCH_LIMIT = Math.max(1, Number(process.env.PROSPECT_DAILY_SEARCH_LIMIT) || 40);
 
 async function guard() {
   try {
@@ -25,18 +33,6 @@ async function guard() {
       error: error instanceof Error && error.message === "Unauthorized" ? "Please sign in again." : "You do not have access to Prospects.",
     } as const;
   }
-}
-
-function withTimeout<T>(promise: Promise<T>, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} timed out: is Redis running?`)), QUEUE_TIMEOUT_MS);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
-
-function jobId(searchId: number) {
-  return `prospect-search-${searchId}`;
 }
 
 // ── Searches ────────────────────────────────────────────────────────────────
@@ -57,46 +53,23 @@ export async function startProspectSearch(input: unknown): Promise<Result<{ crea
   if (category === "CUSTOM" && !keyword) return { success: false, error: "Type what to search for, e.g. nursing college" };
   const cities = Array.from(new Set(parsed.data.cities.map((c) => c.replace(/\s+/g, " "))));
 
-  const since = new Date(Date.now() - 24 * 3600 * 1000);
-  const recent = await prisma.prospectSearch.count({ where: { createdAt: { gte: since } } });
-  if (recent + cities.length > DAILY_SEARCH_LIMIT) {
+  if ((await remainingSearches()) < cities.length) {
     return {
       success: false,
       error: `Daily limit reached (${DAILY_SEARCH_LIMIT} searches in 24 hours). Slow scraping keeps Google from blocking the server.`,
     };
   }
 
-  const queue = getProspectScrapeQueue();
   let created = 0;
   for (const city of cities) {
-    const search = await prisma.prospectSearch.create({
-      data: { category, keyword, city, maxResults, createdById: Number(g.user.id) || null },
-    });
     try {
-      await withTimeout(
-        queue.add(
-          "scrape",
-          { searchId: search.id, query: buildMapsQuery(category, keyword, city), city, maxResults },
-          { jobId: jobId(search.id) },
-        ),
-        "Queueing the search",
-      );
+      await queueSearch({ category, keyword, city, maxResults, createdById: Number(g.user.id) || null });
       created++;
     } catch (error) {
-      await prisma.prospectSearch.update({
-        where: { id: search.id },
-        data: { status: "FAILED", error: (error as Error).message, finishedAt: new Date() },
-      });
       return { success: false, error: `Could not queue the search: ${(error as Error).message}` };
     }
   }
-
-  let workerOnline = false;
-  try {
-    workerOnline = (await withTimeout(queue.getWorkersCount(), "Checking the scraper")) > 0;
-  } catch {
-    workerOnline = false;
-  }
+  const workerOnline = await isScraperOnline();
   revalidatePath("/prospects");
   return { success: true, data: { created, workerOnline } };
 }
@@ -115,55 +88,12 @@ export interface ProspectSearchRow {
   finishedAt: string | null;
 }
 
-const STALE_AFTER_MS = 2 * 60_000;
-
-/**
- * A search can be left QUEUED/RUNNING if the scraper died mid-run or could not
- * reach the CRM. Compare open searches with their BullMQ job and close the ones
- * whose job is gone or failed, so the page does not wait (and poll) forever.
- * Queued jobs waiting for an offline scraper are left alone.
- */
-async function reconcileOpenSearches() {
-  const open = await prisma.prospectSearch.findMany({
-    where: { status: { in: ["QUEUED", "RUNNING"] }, updatedAt: { lt: new Date(Date.now() - STALE_AFTER_MS) } },
-    select: { id: true },
-    take: 20,
-  });
-  if (!open.length) return;
-  const queue = getProspectScrapeQueue();
-  for (const { id } of open) {
-    let state: string;
-    let reason = "";
-    try {
-      const job = await withTimeout(queue.getJob(jobId(id)), "Checking the job");
-      state = job ? await withTimeout(job.getState(), "Checking the job") : "missing";
-      if (job?.failedReason) reason = `: ${job.failedReason}`;
-    } catch {
-      return; // Redis unreachable: leave everything as it is and try next time.
-    }
-    if (!["failed", "missing", "completed", "unknown"].includes(state)) continue;
-    await prisma.prospectSearch.updateMany({
-      where: { id, status: { in: ["QUEUED", "RUNNING"] } },
-      data: {
-        status: "FAILED",
-        error: `The scraper stopped before finishing${reason}`.slice(0, 1000),
-        finishedAt: new Date(),
-      },
-    });
-  }
-}
-
 export async function getProspectSearches(): Promise<Result<{ searches: ProspectSearchRow[]; workerOnline: boolean }>> {
   const g = await guard();
   if ("error" in g) return { success: false, error: g.error as string };
   await reconcileOpenSearches();
   const searches = await prisma.prospectSearch.findMany({ orderBy: { createdAt: "desc" }, take: 25 });
-  let workerOnline = false;
-  try {
-    workerOnline = (await withTimeout(getProspectScrapeQueue().getWorkersCount(), "Checking the scraper")) > 0;
-  } catch {
-    workerOnline = false;
-  }
+  const workerOnline = await isScraperOnline();
   return {
     success: true,
     data: {
@@ -198,7 +128,7 @@ export async function cancelProspectSearch(id: number): Promise<Result> {
   });
   try {
     // Waiting jobs are removed; a running one stops at its next batch (ingest replies cancelled).
-    const job = await withTimeout(getProspectScrapeQueue().getJob(jobId(id)), "Finding the job");
+    const job = await withQueueTimeout(getProspectScrapeQueue().getJob(searchJobId(id)), "Finding the job");
     if (job && !(await job.isActive())) await job.remove();
   } catch {
     // The scraper also checks the status, so a stale job is harmless.
@@ -220,10 +150,14 @@ const filterSchema = z.object({
   hasMobile: z.boolean().default(false),
   minScore: z.number().int().min(0).max(100).default(0),
   searchId: z.number().int().positive().nullable().default(null),
+  onlyNew: z.boolean().default(false),
   sort: z.enum(["score", "newest", "reviews", "name"]).default("score"),
 });
 
 type Filters = z.infer<typeof filterSchema>;
+
+/** "First seen lately" = flagged in the last 30 days. */
+const arrivalsSince = () => new Date(Date.now() - 30 * 86_400_000);
 
 function buildWhere(f: Filters): Prisma.ProspectWhereInput {
   const where: Prisma.ProspectWhereInput = {};
@@ -235,6 +169,7 @@ function buildWhere(f: Filters): Prisma.ProspectWhereInput {
   if (f.hasMobile) where.phoneType = "MOBILE";
   if (f.minScore) where.score = { gte: f.minScore };
   if (f.searchId) where.searchId = f.searchId;
+  if (f.onlyNew) where.newArrivalAt = { gte: arrivalsSince() };
   if (f.q) {
     const digits = f.q.replace(/\D/g, "");
     // Only phone-like queries search numbers: "Sector 15" must not match every "15".
@@ -276,14 +211,32 @@ const rowSelect = {
   score: true,
   status: true,
   leadId: true,
+  newArrivalAt: true,
+  pitch: true,
+  pitchAt: true,
+  contactedAt: true,
   createdAt: true,
 } satisfies Prisma.ProspectSelect;
 
 type RowShape = Prisma.ProspectGetPayload<{ select: typeof rowSelect }>;
-export type ProspectRow = Omit<RowShape, "createdAt"> & { createdAt: string };
+export type ProspectRow = Omit<RowShape, "createdAt" | "newArrivalAt" | "pitchAt" | "contactedAt" | "pitch"> & {
+  createdAt: string;
+  newArrivalAt: string | null;
+  contactedAt: string | null;
+  pitch: Pitch | null;
+  /** Only filled for the list on screen. */
+  hasSiteText?: boolean;
+};
 
 function toRow(p: RowShape): ProspectRow {
-  return { ...p, createdAt: p.createdAt.toISOString() };
+  const { pitchAt: _pitchAt, ...row } = p;
+  return {
+    ...row,
+    pitch: (p.pitch as unknown as Pitch | null) ?? null,
+    createdAt: p.createdAt.toISOString(),
+    newArrivalAt: p.newArrivalAt?.toISOString() ?? null,
+    contactedAt: p.contactedAt?.toISOString() ?? null,
+  };
 }
 
 export async function getProspects(
@@ -295,7 +248,7 @@ export async function getProspects(
   if (!parsed.success) return { success: false, error: parsed.error.issues[0]?.message ?? "Invalid filters" };
   const f = parsed.data;
   const where = buildWhere(f);
-  const [rows, total, cityRows, statusRows] = await Promise.all([
+  const [rows, total, cityRows, statusRows, newArrivals] = await Promise.all([
     prisma.prospect.findMany({
       where,
       orderBy: ORDER[f.sort],
@@ -306,13 +259,24 @@ export async function getProspects(
     prisma.prospect.count({ where }),
     prisma.prospect.findMany({ where: { city: { not: null } }, distinct: ["city"], select: { city: true }, orderBy: { city: "asc" }, take: 200 }),
     prisma.prospect.groupBy({ by: ["status"], _count: { _all: true } }),
+    prisma.prospect.count({ where: { newArrivalAt: { gte: arrivalsSince() }, status: { in: ["NEW", "SHORTLISTED"] } } }),
   ]);
+  // Which of these have website text, without loading the text itself.
+  const withText = new Set(
+    (
+      await prisma.prospect.findMany({
+        where: { id: { in: rows.map((r) => r.id) }, siteText: { not: null } },
+        select: { id: true },
+      })
+    ).map((r) => r.id),
+  );
   const counts: Record<string, number> = { NEW: 0, SHORTLISTED: 0, REJECTED: 0, CONVERTED: 0 };
   for (const r of statusRows) counts[r.status] = r._count._all;
+  counts.ARRIVALS = newArrivals;
   return {
     success: true,
     data: {
-      rows: rows.map(toRow),
+      rows: rows.map((r) => ({ ...toRow(r), hasSiteText: withText.has(r.id) })),
       total,
       cities: cityRows.map((c) => c.city!).filter(Boolean),
       counts,
@@ -387,4 +351,112 @@ export async function getProspectStaff(): Promise<Result<{ staff: { id: number; 
     orderBy: { name: "asc" },
   });
   return { success: true, data: { staff } };
+}
+
+// ── Weekly watches ──────────────────────────────────────────────────────────
+
+export interface ProspectWatchRow {
+  id: number;
+  category: ProspectCategory;
+  keyword: string;
+  city: string;
+  active: boolean;
+  ready: boolean;
+  nextRunAt: string;
+}
+
+export async function getProspectWatches(): Promise<Result<{ watches: ProspectWatchRow[] }>> {
+  const g = await guard();
+  if ("error" in g) return { success: false, error: g.error as string };
+  const watches = await prisma.prospectWatch.findMany({ orderBy: { createdAt: "desc" }, take: 100 });
+  return {
+    success: true,
+    data: {
+      watches: watches.map((w) => ({
+        id: w.id,
+        category: w.category,
+        keyword: w.keyword,
+        city: w.city,
+        active: w.active,
+        ready: w.baselineAt !== null,
+        nextRunAt: w.nextRunAt.toISOString(),
+      })),
+    },
+  };
+}
+
+const MAX_WATCHES = 20;
+
+export async function addProspectWatches(input: unknown): Promise<Result<{ added: number }>> {
+  const g = await guard();
+  if ("error" in g) return { success: false, error: g.error as string };
+  const parsed = startSchema.pick({ category: true, keyword: true, cities: true }).safeParse(input);
+  if (!parsed.success) return { success: false, error: parsed.error.issues[0]?.message ?? "Invalid search" };
+  const { category, keyword } = parsed.data;
+  if (category === "CUSTOM" && !keyword) return { success: false, error: "Type what to search for, e.g. nursing college" };
+  const cities = Array.from(new Set(parsed.data.cities.map((c) => c.replace(/\s+/g, " "))));
+  const existing = await prisma.prospectWatch.count();
+  if (existing + cities.length > MAX_WATCHES) {
+    return { success: false, error: `At most ${MAX_WATCHES} weekly searches, so Google does not block the server.` };
+  }
+  const { count } = await prisma.prospectWatch.createMany({
+    data: cities.map((city) => ({ category, keyword, city, createdById: Number(g.user.id) || null })),
+    skipDuplicates: true,
+  });
+  revalidatePath("/prospects");
+  return count
+    ? { success: true, data: { added: count } }
+    : { success: false, error: "These searches already repeat every week." };
+}
+
+export async function setProspectWatchActive(id: number, active: boolean): Promise<Result> {
+  const g = await guard();
+  if ("error" in g) return { success: false, error: g.error as string };
+  if (!Number.isInteger(id)) return { success: false, error: "Invalid search" };
+  await prisma.prospectWatch.updateMany({ where: { id }, data: { active: Boolean(active) } });
+  return { success: true, data: undefined };
+}
+
+export async function deleteProspectWatch(id: number): Promise<Result> {
+  const g = await guard();
+  if ("error" in g) return { success: false, error: g.error as string };
+  if (!Number.isInteger(id)) return { success: false, error: "Invalid search" };
+  await prisma.prospectWatch.deleteMany({ where: { id } });
+  return { success: true, data: undefined };
+}
+
+// ── Pitches ─────────────────────────────────────────────────────────────────
+
+export async function writePitch(id: number, language: unknown): Promise<Result<{ pitch: Pitch }>> {
+  const g = await guard();
+  if ("error" in g) return { success: false, error: g.error as string };
+  const lang = z.enum(PITCH_LANGUAGES).safeParse(language);
+  if (!Number.isInteger(id) || !lang.success) return { success: false, error: "Invalid request" };
+  const limit = checkRateLimit(`prospect-pitch:${g.user.id}`, { limit: 20, windowMs: 60_000 });
+  if (!limit.success) return { success: false, error: "Too many pitches at once. Wait a minute." };
+  try {
+    return { success: true, data: { pitch: await generatePitch(id, lang.data) } };
+  } catch (error) {
+    console.error("[prospects] pitch failed:", error);
+    return { success: false, error: "Could not write the pitch. Please try again." };
+  }
+}
+
+const pitchEditSchema = z.object({
+  id: z.number().int().positive(),
+  subject: z.string().trim().max(200),
+  email: z.string().trim().max(4000),
+  whatsapp: z.string().trim().max(1500),
+  contacted: z.boolean().default(false),
+});
+
+/** Save edits; `contacted` records that the user opened WhatsApp / email with it. */
+export async function updatePitch(input: unknown): Promise<Result> {
+  const g = await guard();
+  if ("error" in g) return { success: false, error: g.error as string };
+  const parsed = pitchEditSchema.safeParse(input);
+  if (!parsed.success) return { success: false, error: parsed.error.issues[0]?.message ?? "Invalid pitch" };
+  const { id, contacted, ...text } = parsed.data;
+  const saved = await savePitch(id, text, contacted);
+  return saved ? { success: true, data: undefined } : { success: false, error: "Write a pitch first." };
 }

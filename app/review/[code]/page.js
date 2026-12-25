@@ -41,10 +41,10 @@ export default function ReviewPage({ params }) {
   const [draft, setDraft] = useState("");
   const [product, setProduct] = useState(null);
   const [highlights, setHighlights] = useState([]);
+  const [note, setNote] = useState("");
   const [language, setLanguage] = useState("English");
   const [writing, setWriting] = useState(false);
   const [notice, setNotice] = useState(null);
-  const [showOptions, setShowOptions] = useState(false);
   const textareaRef = useRef(null);
 
   useEffect(() => {
@@ -64,7 +64,7 @@ export default function ReviewPage({ params }) {
       .then((data) => {
         if (!active) return;
         setInfo(data);
-        setDraft(data.draft || "");
+        if (data.personal) setProduct(data.products[0]);
       })
       .catch((err) => active && setLoadError(err.message));
     return () => {
@@ -77,15 +77,17 @@ export default function ReviewPage({ params }) {
       cur.includes(h) ? cur.filter((x) => x !== h) : cur.length >= 4 ? cur : [...cur, h],
     );
 
+  const canWrite = highlights.length > 0 || note.trim().length >= 3;
+
   const rewrite = async () => {
-    if (writing) return;
+    if (writing || !canWrite) return;
     setWriting(true);
     setNotice(null);
     try {
       const res = await fetch(`/api/review-qr/${encodeURIComponent(code)}/draft`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ product, highlights, language }),
+        body: JSON.stringify({ product, highlights, note, language }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -96,7 +98,7 @@ export default function ReviewPage({ params }) {
         );
       }
       setDraft(data.draft);
-      setShowOptions(false);
+      setTimeout(() => textareaRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
     } catch (err) {
       setNotice({ type: "error", text: err.message });
     } finally {
@@ -152,7 +154,7 @@ export default function ReviewPage({ params }) {
       <div style={S.page}>
         <div style={{ ...S.card, textAlign: "center" }}>
           <div style={S.spinner} aria-hidden />
-          <p style={S.muted}>Writing your review…</p>
+          <p style={S.muted}>Loading…</p>
           <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
         </div>
       </div>
@@ -170,102 +172,118 @@ export default function ReviewPage({ params }) {
             <div style={S.logoFallback}>🪑</div>
           )}
           <h1 style={S.title}>{info.storeName}</h1>
-          <p style={S.muted}>Thank you for choosing us! Your review helps others find us.</p>
+          <p style={S.muted}>
+            {info.personal ? `How was your ${info.products[0]}?` : "Thank you for choosing us! How was it?"}
+          </p>
         </header>
 
         <section style={S.card}>
-          <div style={S.rowBetween}>
-            <span style={S.label}>Your review is ready</span>
-            <span style={S.stars} aria-hidden>✍️</span>
+          {!info.personal && (
+            <>
+              <p style={S.label}>What did you buy?</p>
+              <div style={{ ...S.chips, marginBottom: 16 }}>
+                {info.products.map((p) => (
+                  <Chip key={p} on={product === p} onClick={() => setProduct((cur) => (cur === p ? null : p))}>
+                    {p}
+                  </Chip>
+                ))}
+              </div>
+            </>
+          )}
+
+          <p style={S.label}>What did you like? (up to 4)</p>
+          <div style={S.chips}>
+            {info.highlights.map((h) => (
+              <Chip key={h} on={highlights.includes(h)} onClick={() => toggleHighlight(h)}>
+                {h}
+              </Chip>
+            ))}
           </div>
-          <textarea
-            ref={textareaRef}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value.slice(0, 1000))}
-            rows={6}
-            style={{ ...S.textarea, opacity: writing ? 0.5 : 1 }}
-            aria-label="Review text"
-          />
-          <p style={S.hint}>You can edit it so it matches your experience.</p>
 
-          <button type="button" onClick={copyAndOpen} style={S.primary} disabled={writing}>
-            <GoogleG /> Copy &amp; post on Google
+          <label style={{ display: "block", marginTop: 16 }}>
+            <span style={{ ...S.label, display: "block" }}>Anything else, good or bad? (optional)</span>
+            <textarea
+              value={note}
+              onChange={(e) => setNote(e.target.value.slice(0, 300))}
+              rows={2}
+              placeholder="In your own words"
+              style={S.textarea}
+            />
+          </label>
+
+          <p style={{ ...S.label, marginTop: 14 }}>Language</p>
+          <div style={S.chips}>
+            {LANGUAGES.map((l) => (
+              <Chip key={l} on={language === l} onClick={() => setLanguage(l)}>
+                {l}
+              </Chip>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={rewrite}
+            disabled={writing || !canWrite}
+            style={{ ...(draft ? S.secondary : S.primary), opacity: canWrite && !writing ? 1 : 0.5 }}
+          >
+            {writing ? "Writing…" : draft ? "Write it again" : "Write my review"}
           </button>
-
-          {notice && (
-            <div role="status" style={notice.type === "ok" ? S.ok : S.error}>
+          {!canWrite && <p style={{ ...S.hint, textAlign: "center" }}>Pick at least one thing you liked, or write a few words.</p>}
+          {notice && !draft && (
+            <div role="status" style={S.error}>
               {notice.text}
             </div>
           )}
-
-          <ol style={S.steps}>
-            <li>Tap the button above. Your review is copied.</li>
-            <li>In Google, long-press the box and tap <b>Paste</b>.</li>
-            <li>Choose your stars and tap <b>Post</b>.</li>
-          </ol>
         </section>
 
-        <section style={{ ...S.card, marginTop: 14 }}>
-          <button type="button" onClick={() => setShowOptions((s) => !s)} style={S.linkBtn}>
-            {showOptions ? "Hide options" : "✨ Write a different review"}
-          </button>
+        {draft && (
+          <section style={{ ...S.card, marginTop: 14 }}>
+            <p style={S.label}>Your review</p>
+            <textarea
+              ref={textareaRef}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value.slice(0, 1000))}
+              rows={5}
+              style={{ ...S.textarea, opacity: writing ? 0.5 : 1 }}
+              aria-label="Review text"
+            />
+            <p style={S.hint}>Change anything that is not right.</p>
 
-          {showOptions && (
-            <div style={{ marginTop: 12 }}>
-              <p style={S.label}>What did you buy?</p>
-              <div style={S.chips}>
-                {info.products.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setProduct((cur) => (cur === p ? null : p))}
-                    style={product === p ? S.chipOn : S.chip}
-                  >
-                    {p}
-                  </button>
-                ))}
+            <button type="button" onClick={copyAndOpen} style={S.primary} disabled={writing}>
+              <GoogleG /> Copy &amp; post on Google
+            </button>
+
+            {notice && (
+              <div role="status" style={notice.type === "ok" ? S.ok : S.error}>
+                {notice.text}
               </div>
+            )}
 
-              <p style={{ ...S.label, marginTop: 14 }}>What did you like? (up to 4)</p>
-              <div style={S.chips}>
-                {info.highlights.map((h) => (
-                  <button
-                    key={h}
-                    type="button"
-                    onClick={() => toggleHighlight(h)}
-                    style={highlights.includes(h) ? S.chipOn : S.chip}
-                  >
-                    {h}
-                  </button>
-                ))}
-              </div>
-
-              <p style={{ ...S.label, marginTop: 14 }}>Language</p>
-              <div style={S.chips}>
-                {LANGUAGES.map((l) => (
-                  <button
-                    key={l}
-                    type="button"
-                    onClick={() => setLanguage(l)}
-                    style={language === l ? S.chipOn : S.chip}
-                  >
-                    {l}
-                  </button>
-                ))}
-              </div>
-
-              <button type="button" onClick={rewrite} disabled={writing} style={S.secondary}>
-                {writing ? "Writing…" : "Write new draft"}
-              </button>
-            </div>
-          )}
-        </section>
+            <ol style={S.steps}>
+              <li>Tap the button above. Your review is copied.</li>
+              <li>
+                In Google, long-press the box and tap <b>Paste</b>.
+              </li>
+              <li>
+                Choose your stars and tap <b>Post</b>.
+              </li>
+            </ol>
+          </section>
+        )}
 
         <p style={{ ...S.hint, textAlign: "center", marginTop: 16 }}>
           Your review is posted from your own Google account.
         </p>
       </div>
     </div>
+  );
+}
+
+function Chip({ on, onClick, children }) {
+  return (
+    <button type="button" aria-pressed={on} onClick={onClick} style={on ? S.chipOn : S.chip}>
+      {children}
+    </button>
   );
 }
 
@@ -305,8 +323,6 @@ const S = {
   title: { fontSize: 22, fontWeight: 700, margin: "10px 0 4px" },
   muted: { fontSize: 14, color: "#64748b", margin: 0, lineHeight: 1.5 },
   label: { fontSize: 13, fontWeight: 600, color: "#334155", margin: "0 0 8px" },
-  rowBetween: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
-  stars: { color: "#f59e0b", letterSpacing: 2, fontSize: 16 },
   textarea: {
     width: "100%", boxSizing: "border-box", fontSize: 16, lineHeight: 1.55, padding: 12, borderRadius: 12,
     border: "1px solid #cbd5e1", resize: "vertical", fontFamily: "inherit", color: "#0f172a", background: "#f8fafc",
@@ -322,7 +338,6 @@ const S = {
     marginTop: 16, width: "100%", padding: "12px 16px", fontSize: 15, fontWeight: 600, color: "#1a73e8",
     background: "#e8f0fe", border: 0, borderRadius: 12, cursor: "pointer",
   },
-  linkBtn: { background: "none", border: 0, padding: 0, color: "#1a73e8", fontWeight: 600, fontSize: 15, cursor: "pointer" },
   chips: { display: "flex", flexWrap: "wrap", gap: 8 },
   chip: {
     padding: "8px 12px", borderRadius: 999, border: "1px solid #cbd5e1", background: "#fff", fontSize: 14,

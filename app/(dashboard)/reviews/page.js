@@ -16,15 +16,33 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import {
+  createReviewQr as createReviewQrAction,
+  deleteReviewQr as deleteReviewQrAction,
+  getReviewQrSettings as getReviewQrSettingsAction,
+  listReviewQrs as listReviewQrsAction,
+  saveReviewQrSettings as saveReviewQrSettingsAction,
+  updateReviewQr as updateReviewQrAction,
+} from "@/app/actions/review-qr";
+import { safeActions } from "@/lib/safe-actions";
+import { getStoreSettings } from "@/app/actions/settings";
+import { useAlertToast } from "@/components/AlertToastProvider";
+import ReviewRequests from "./ReviewRequests";
+
+const {
   createReviewQr,
   deleteReviewQr,
   getReviewQrSettings,
   listReviewQrs,
   saveReviewQrSettings,
   updateReviewQr,
-} from "@/app/actions/review-qr";
-import { getStoreSettings } from "@/app/actions/settings";
-import { useAlertToast } from "@/components/AlertToastProvider";
+} = safeActions({
+  createReviewQr: createReviewQrAction,
+  deleteReviewQr: deleteReviewQrAction,
+  getReviewQrSettings: getReviewQrSettingsAction,
+  listReviewQrs: listReviewQrsAction,
+  saveReviewQrSettings: saveReviewQrSettingsAction,
+  updateReviewQr: updateReviewQrAction,
+});
 
 function publicBaseUrl() {
   const configured = (process.env.NEXT_PUBLIC_APP_URL || "").trim().replace(/\/+$/, "");
@@ -173,7 +191,7 @@ export default function ReviewsPage() {
           Google Review QR
         </h1>
         <p className="text-sm text-muted mt-1">
-          Customers scan, AI writes their review, one tap copies it and opens your Google review box.
+          Customers pick what they liked, AI puts it into words, one tap copies it and opens your Google review box.
         </p>
       </div>
 
@@ -287,6 +305,8 @@ export default function ReviewsPage() {
         </div>
       </form>
 
+      <ReviewRequests canEdit={canEdit} />
+
       <div className="glass-card p-5 space-y-4">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <h2 className="text-sm font-semibold text-foreground flex items-center gap-2">
@@ -386,15 +406,13 @@ function QrCard({ qr, staff, storeName, canEdit, onUpdate, onDelete }) {
   .g span:nth-child(4){color:#4285F4}.g span:nth-child(5){color:#34A853}.g span:nth-child(6){color:#EA4335}
   h1{font-size:22px;margin:6px 0 2px} p{margin:4px 0;color:#4b5563;font-size:14px}
   img{width:240px;height:240px;margin:14px auto 8px;display:block}
-  .stars{color:#f59e0b;font-size:22px;letter-spacing:4px}
   ol{text-align:left;font-size:13px;color:#374151;padding-left:20px;margin:10px 0 0;line-height:1.7}
 </style></head><body><div class="card">
   <div class="g"><span>G</span><span>o</span><span>o</span><span>g</span><span>l</span><span>e</span></div>
-  <div class="stars">★★★★★</div>
   <h1>Loved ${name}?</h1>
-  <p>Scan to leave a quick review. We write it for you!</p>
+  <p>Scan and tell us what you liked. We help you write it!</p>
   <img src="${dataUrl}" alt="QR code" />
-  <ol><li>Scan with your phone camera</li><li>Tap “Copy &amp; post on Google”</li><li>Paste, choose stars, tap Post</li></ol>
+  <ol><li>Scan and pick what you liked</li><li>Tap “Copy &amp; post on Google”</li><li>Paste, choose stars, tap Post</li></ol>
 </div><script>window.onload=function(){setTimeout(function(){window.print()},300)}</script></body></html>`);
     win.document.close();
   };

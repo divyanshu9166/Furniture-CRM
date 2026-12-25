@@ -5,6 +5,8 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { requireSection } from "@/lib/section-access";
 import { newReviewQrCode } from "@/lib/review-qr/service";
+import { getReviewRequestTemplates, retryReviewRequest } from "@/lib/review-qr/requests";
+import { SUGGESTED_REVIEW_TEMPLATE, reviewLinkBase } from "@/lib/review-qr/request-rules";
 import {
   DEFAULT_REVIEW_HIGHLIGHTS,
   DEFAULT_REVIEW_PRODUCTS,
@@ -238,5 +240,122 @@ export async function deleteReviewQr(id: number): Promise<Result> {
     return { success: true, data: undefined };
   } catch (error) {
     return fail(error, "Could not delete the QR code.");
+  }
+}
+
+// ── WhatsApp request after delivery ─────────────────────────────────────────
+
+export interface ReviewRequestRow {
+  id: number;
+  customerName: string;
+  itemName: string;
+  status: "SENDING" | "SENT" | "SKIPPED" | "FAILED";
+  error: string | null;
+  opened: boolean;
+  clicked: boolean;
+  createdAt: string;
+}
+
+export async function getReviewRequests(): Promise<
+  Result<{
+    enabled: boolean;
+    template: string;
+    delayHours: number;
+    templates: { name: string; language: string; bodyText: string }[];
+    suggestedTemplate: string;
+    linkReady: boolean;
+    lastError: string | null;
+    counts: { sent: number; opened: number; clicked: number };
+    rows: ReviewRequestRow[];
+  }>
+> {
+  const denied = await guard();
+  if (denied) return { success: false, error: denied };
+  try {
+    const [s, templates, failed, recent, sent, opened, clicked] = await Promise.all([
+      prisma.storeSettings.findUnique({ where: { id: 1 } }),
+      getReviewRequestTemplates(),
+      // Failures need a decision, so they stay on top until sent.
+      prisma.reviewRequest.findMany({ where: { status: "FAILED" }, orderBy: { createdAt: "desc" }, take: 50 }),
+      prisma.reviewRequest.findMany({ where: { status: { not: "FAILED" } }, orderBy: { createdAt: "desc" }, take: 25 }),
+      prisma.reviewRequest.count({ where: { status: "SENT" } }),
+      prisma.reviewRequest.count({ where: { openedAt: { not: null } } }),
+      prisma.reviewRequest.count({ where: { clickedAt: { not: null } } }),
+    ]);
+    return {
+      success: true,
+      data: {
+        enabled: s?.reviewRequestEnabled ?? false,
+        template: s?.reviewRequestTemplate ? `${s.reviewRequestTemplate}|${s.reviewRequestLanguage}` : "",
+        delayHours: s?.reviewRequestDelayHours ?? 24,
+        templates,
+        suggestedTemplate: SUGGESTED_REVIEW_TEMPLATE,
+        linkReady: reviewLinkBase() !== null,
+        lastError: s?.reviewRequestEnabled ? s.reviewRequestLastError : null,
+        counts: { sent, opened, clicked },
+        rows: [...failed, ...recent].map((r) => ({
+          id: r.id,
+          customerName: r.customerName,
+          itemName: r.itemName,
+          status: r.status,
+          error: r.error,
+          opened: r.openedAt !== null,
+          clicked: r.clickedAt !== null,
+          createdAt: r.createdAt.toISOString(),
+        })),
+      },
+    };
+  } catch (error) {
+    return fail(error, "Could not load review requests.");
+  }
+}
+
+const requestSettingsSchema = z.object({
+  enabled: z.boolean(),
+  template: z.string().max(600),
+  delayHours: z.number().int().min(1).max(168),
+});
+
+export async function saveReviewRequestSettings(input: unknown): Promise<Result> {
+  const denied = await guard(true);
+  if (denied) return { success: false, error: denied };
+  const parsed = requestSettingsSchema.safeParse(input);
+  if (!parsed.success) return { success: false, error: "Invalid settings" };
+  const { enabled, template, delayHours } = parsed.data;
+  try {
+    const chosen = (await getReviewRequestTemplates()).find((t) => `${t.name}|${t.language}` === template);
+    const s = await prisma.storeSettings.findUnique({ where: { id: 1 } });
+    if (enabled) {
+      if (!chosen) return { success: false, error: "Choose an approved WhatsApp template first." };
+      if (!s || !buildGoogleReviewUrl(s)) return { success: false, error: "Add your Google review link first." };
+      if (!reviewLinkBase()) {
+        return { success: false, error: "Customers cannot open links yet: set NEXT_PUBLIC_APP_URL to your public https address." };
+      }
+    }
+    const data = {
+      reviewRequestEnabled: enabled,
+      reviewRequestTemplate: chosen?.name ?? null,
+      reviewRequestLanguage: chosen?.language ?? null,
+      reviewRequestDelayHours: delayHours,
+      reviewRequestLastError: null,
+      // Switching on starts from now: old deliveries never get a surprise message.
+      ...(enabled && !s?.reviewRequestEnabled ? { reviewRequestSince: new Date() } : {}),
+    };
+    await prisma.storeSettings.upsert({ where: { id: 1 }, update: data, create: { id: 1, ...data } });
+    revalidatePath("/reviews");
+    return { success: true, data: undefined };
+  } catch (error) {
+    return fail(error, "Could not save these settings.");
+  }
+}
+
+export async function resendReviewRequest(id: number): Promise<Result<{ status: string; error: string | null }>> {
+  const denied = await guard(true);
+  if (denied) return { success: false, error: denied };
+  if (!Number.isInteger(id) || id <= 0) return { success: false, error: "Invalid request" };
+  try {
+    return { success: true, data: await retryReviewRequest(id) };
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : "Could not send the request." };
   }
 }

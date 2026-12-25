@@ -163,10 +163,35 @@ docker compose logs -f scraper         # "[scraper] waiting for jobs ..." = onli
    (Business Profile → *Ask for reviews* → copy link) or the Place ID, and a one-line
    description of the business.
 2. Create a QR per spot (counter, delivery slip, salesperson) → **Print standee** / PNG.
-3. Customers scan → `/review/<code>` (public) shows an AI draft → one tap copies it and
-   opens the Google review box → they paste, choose stars and post from their own account.
+3. Customers scan → `/review/<code>` (public), pick what they liked or write a few words, and AI
+   puts only that into a draft → one tap copies it and opens the Google review box → they paste,
+   choose stars and post from their own account.
 
 Drafts use `GEMINI_API_KEY` / `GEMINI_MODEL` (use `gemini-3.5-flash-lite`; older
-`gemini-2.5-flash` returns 404 for new keys). Ready drafts are pre-generated in Redis so
-scans open instantly; when Gemini is slow or down a template draft is used. QR links use
+`gemini-2.5-flash` returns 404 for new keys). When Gemini is slow or
+down a plain template draft is used. QR links use
 `NEXT_PUBLIC_APP_URL`, so print them only after the public domain is set.
+
+### Scheduled sales jobs
+
+These run inside the `app` container on the `growth-jobs` BullMQ queue (Redis 5+). No crontab
+entry is needed. Each one does nothing until it is switched on in the CRM.
+
+| Job | When (IST) | Switch on |
+| --- | --- | --- |
+| Weekly Google Maps searches | 02:30 nightly, each search once a week | Prospects → *Repeat this search every week* |
+| Tender Radar (GeM bids) | 07:30 and 15:30 | Tender Radar → *Check twice a day* |
+| Review request after delivery | hourly, 10 am to 7 pm | Google Reviews → *Ask on WhatsApp after delivery* |
+
+- **Weekly searches**: the first complete run is the baseline. Later runs open only places the CRM has
+  never seen and alert managers. "First seen" is not proof that a school is new.
+- **Tender Radar** reads GeM's public bid list. There is no official API: GeM may refuse servers outside
+  India, drops many connections (requests are retried) and can change its page. The page shows the last
+  error. Once a day it reads every open bid (5 to 20 minutes), in between only recent ones.
+- **Review requests** need an approved WhatsApp template whose body uses exactly `{{1}}` (name) and
+  `{{2}}` (link). The page shows a text to copy. Only deliveries after switching on are asked.
+  If the WhatsApp account or template has a problem, requests wait and the page says why.
+- If the server was down at the scheduled time, missed searches and tender checks run a minute after it starts.
+- `REVIEW_AI_DRAFTS_PER_HOUR` (default 120) caps AI review drafts per QR code.
+- Set `DOMAIN` in `.env`: review links sent to customers are built from it.
+- Check the logs: `docker compose logs app | grep "\[growth\]"`.

@@ -27,6 +27,9 @@ export async function register() {
     const { startBroadcastSendWorker } = await import('./lib/queues/broadcast-send-worker')
     startBroadcastSendWorker()
 
+    const { startGrowthWorker } = await import('./lib/queues/growth-worker')
+    startGrowthWorker()
+
     const { startEmailCampaignScheduler } = await import('./lib/email-campaign-runner')
     startEmailCampaignScheduler()
   }

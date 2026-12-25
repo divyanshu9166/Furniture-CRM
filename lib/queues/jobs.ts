@@ -287,6 +287,8 @@ export interface ProspectScrapeJobData {
   query: string; // e.g. "CBSE school in Jaipur"
   city: string;
   maxResults: number;
+  /** Weekly runs: skip places the CRM already has instead of opening each one. */
+  skipKnown?: boolean;
 }
 
 let _prospectScrapeQueue: Queue<ProspectScrapeJobData> | undefined;
@@ -304,4 +306,23 @@ export function getProspectScrapeQueue() {
     });
   }
   return _prospectScrapeQueue;
+}
+
+// ── Scheduled sales jobs (see growth-worker.ts) ─────────────────────────────
+export const QUEUE_GROWTH = "growth-jobs";
+
+let _growthQueue: Queue | undefined;
+export function getGrowthQueue() {
+  if (!_growthQueue) {
+    _growthQueue = new Queue(QUEUE_GROWTH, {
+      connection,
+      // No retry: each job runs again on its schedule and picks up what was missed.
+      defaultJobOptions: { attempts: 1, removeOnComplete: { count: 50 }, removeOnFail: { count: 50 } },
+    });
+  }
+  return _growthQueue;
+}
+
+export function createGrowthWorker(handler: WorkerHandler<unknown>): Worker {
+  return new Worker(QUEUE_GROWTH, handler, { connection, concurrency: 1 });
 }

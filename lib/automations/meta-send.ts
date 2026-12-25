@@ -115,40 +115,46 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
   }
   if (lastError) throw lastError
 
-  if (workingPhone !== sanitized) {
-    await prisma.waContact.update({
-      where: { id: contact.id },
-      data: { phone: workingPhone }
-    })
-  }
-
-  const content_type = input.kind === 'template' ? 'template' : 'text'
-  const content_text = input.kind === 'text' ? input.text : null
-  const template_name = input.kind === 'template' ? input.templateName : null
-
+  // Meta has the message now. Anything that fails below is bookkeeping: tag the
+  // error with the message id so callers never send it a second time.
   try {
-    await prisma.waMessage.create({
+    if (workingPhone !== sanitized) {
+      await prisma.waContact.update({
+        where: { id: contact.id },
+        data: { phone: workingPhone }
+      })
+    }
+
+    const content_type = input.kind === 'template' ? 'template' : 'text'
+    const content_text = input.kind === 'text' ? input.text : null
+    const template_name = input.kind === 'template' ? input.templateName : null
+
+    try {
+      await prisma.waMessage.create({
+        data: {
+          conversation_id: input.conversationId,
+          sender_type: 'bot',
+          content_type,
+          content_text,
+          template_name,
+          message_id: waMessageId,
+          status: 'sent',
+        }
+      })
+    } catch (msgErr: any) {
+      throw new Error(`sent to Meta but DB insert failed: ${msgErr.message}`)
+    }
+
+    await prisma.waConversation.update({
+      where: { id: input.conversationId },
       data: {
-        conversation_id: input.conversationId,
-        sender_type: 'bot',
-        content_type,
-        content_text,
-        template_name,
-        message_id: waMessageId,
-        status: 'sent',
+        last_message_text: input.kind === 'template' ? `[template:${input.templateName}]` : input.text,
+        last_message_at: new Date(),
       }
     })
-  } catch (msgErr: any) {
-    throw new Error(`sent to Meta but DB insert failed: ${msgErr.message}`)
+  } catch (err) {
+    throw Object.assign(err instanceof Error ? err : new Error(String(err)), { metaMessageId: waMessageId })
   }
-
-  await prisma.waConversation.update({
-    where: { id: input.conversationId },
-    data: {
-      last_message_text: input.kind === 'template' ? `[template:${input.templateName}]` : input.text,
-      last_message_at: new Date(),
-    }
-  })
 
   return { whatsapp_message_id: waMessageId }
 }

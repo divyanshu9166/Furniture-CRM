@@ -97,7 +97,7 @@ export function extractFromHtml(html, pageUrl) {
       phones.push(`+${wa[1].length === 10 ? `91${wa[1]}` : wa[1]}`);
       return;
     }
-    if (base && /contact|reach[\s-]?us|get[\s-]?in[\s-]?touch|about|enquir|admission/i.test(`${href} ${text}`)) {
+    if (base && /contact|reach[\s-]?us|get[\s-]?in[\s-]?touch|about|enquir|admission|facilit|infrastructure|campus|hostel/i.test(`${href} ${text}`)) {
       try {
         const url = new URL(href, base);
         if (url.hostname.replace(/^www\./, "") === base.hostname.replace(/^www\./, "") && /^https?:$/.test(url.protocol)) {
@@ -110,6 +110,8 @@ export function extractFromHtml(html, pageUrl) {
     }
   });
 
+  const title = $("title").first().text().replace(/\s+/g, " ").trim();
+  const description = ($('meta[name="description"]').attr("content") || "").replace(/\s+/g, " ").trim();
   $("script, style, noscript, svg, template").remove();
   // Join text nodes with spaces: .text() glues "a@b.com" to the next element's words.
   const parts = [];
@@ -121,6 +123,14 @@ export function extractFromHtml(html, pageUrl) {
       if (node.type === "text" && node.data) parts.push(node.data);
     });
   const text = parts.join(" ").replace(/\s+/g, " ");
+  // Menus, headers and footers hold contacts but say nothing about the place.
+  $("nav, header, footer, form, select, button, [class*='menu'], [id*='menu']").remove();
+  const story = $("body")
+    .find("h1, h2, h3, h4, p, li, td")
+    .toArray()
+    .map((el) => $(el).text().replace(/\s+/g, " ").trim())
+    .filter((t) => t.length >= 15)
+    .join(". ");
   emails.push(...emailsFromText(text));
   phones.push(...phonesFromText(text));
 
@@ -129,6 +139,7 @@ export function extractFromHtml(html, pageUrl) {
   return {
     emails: unique(emails),
     phones: unique(phones),
+    text: [title, description, story.length > 200 ? story : text].filter(Boolean).join(". ").trim(),
     contactLinks: unique(contactLinks).sort((a, b) => rank(a) - rank(b)),
   };
 }

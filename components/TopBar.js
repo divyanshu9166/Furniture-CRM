@@ -1,6 +1,6 @@
 'use client';
 
-import { Bell, Search, Menu, ChevronDown, LogOut, User, Shield, MessageSquare, CalendarClock, AlertTriangle, Package, MapPin, FileText } from 'lucide-react';
+import { Bell, Search, Menu, ChevronDown, LogOut, User, Shield, MessageSquare, CalendarClock, AlertTriangle, Package, MapPin, FileText, Gavel, Radar } from 'lucide-react';
 import { useState, useRef, useEffect } from 'react';
 import { useSession, signOut } from '@/components/AuthProvider';
 import { useRouter } from 'next/navigation';
@@ -82,6 +82,8 @@ export default function TopBar() {
     if (type === 'field_visit') return MapPin;
     if (type === 'purchase_order') return FileText;
     if (type === 'financial_alert') return AlertTriangle;
+    if (type === 'new_prospects') return Radar;
+    if (type === 'new_tenders') return Gavel;
     return AlertTriangle;
   };
 
@@ -92,6 +94,7 @@ export default function TopBar() {
     if (type === 'field_visit') return 'text-success bg-success/10';
     if (type === 'purchase_order') return 'text-blue-600 bg-blue-500/10';
     if (type === 'financial_alert') return 'text-red-600 bg-red-500/10';
+    if (type === 'new_prospects' || type === 'new_tenders') return 'text-accent bg-accent/10';
     return 'text-danger bg-danger/10';
   };
 
@@ -101,7 +104,7 @@ export default function TopBar() {
       if (!Number.isNaN(convoId)) {
         await markConversationNotificationRead(convoId);
       }
-    } else if (item.type === 'stock_alert' || item.type === 'field_visit' || item.type === 'purchase_order' || item.type === 'financial_alert') {
+    } else if (item.type === 'stock_alert' || item.type === 'field_visit' || item.type === 'purchase_order' || item.type === 'financial_alert' || item.type === 'new_prospects' || item.type === 'new_tenders') {
       const notifId = Number(item.id.split('-')[1]);
       if (!Number.isNaN(notifId)) {
         await markNotificationRead(notifId);

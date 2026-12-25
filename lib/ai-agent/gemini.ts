@@ -44,8 +44,10 @@ export async function geminiChat(opts: {
   topP?: number
   /** Abort after this long (default 20 s). */
   timeoutMs?: number
+  /** Ask for a JSON reply (responseMimeType). */
+  json?: boolean
 }): Promise<string> {
-  const { prompt, maxTokens = 300, temperature = 0.3, topP = 0.8, timeoutMs = 20_000 } = opts
+  const { prompt, maxTokens = 300, temperature = 0.3, topP = 0.8, timeoutMs = 20_000, json = false } = opts
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
@@ -64,6 +66,7 @@ export async function geminiChat(opts: {
             temperature,
             topP,
             maxOutputTokens: maxTokens,
+            ...(json ? { responseMimeType: 'application/json' } : {}),
           },
         }),
         signal: controller.signal,

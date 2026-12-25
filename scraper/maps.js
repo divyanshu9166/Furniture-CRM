@@ -54,7 +54,9 @@ async function handleConsent(page) {
 async function collectResultLinks(page, maxResults, shouldStop, log) {
   const links = new Map();
   let stagnant = 0;
-  while (links.size < maxResults && stagnant < 5) {
+  let complete = false;
+  // Google can pause between batches: about 15-20 quiet seconds before giving up.
+  while (links.size < maxResults && stagnant < 9) {
     if (await shouldStop()) break;
     const hrefs = await page.$$eval(SELECTORS.resultLink, (as) => as.map((a) => a.href)).catch(() => []);
     const before = links.size;
@@ -63,13 +65,17 @@ async function collectResultLinks(page, maxResults, shouldStop, log) {
       if (!links.has(key)) links.set(key, href);
     }
     stagnant = links.size === before ? stagnant + 1 : 0;
-    if (await page.locator(SELECTORS.endOfList).count().catch(() => 0)) break;
+    if (await page.locator(SELECTORS.endOfList).count().catch(() => 0)) {
+      complete = true;
+      break;
+    }
     await page.$eval(SELECTORS.feed, (el) => el.scrollBy(0, el.scrollHeight)).catch(() => {});
     await sleep(rand(1200, 2400));
     await assertNotBlocked(page);
   }
-  log(`collected ${links.size} result links`);
-  return [...links.values()].slice(0, maxResults);
+  complete ||= links.size >= maxResults;
+  log(`collected ${links.size} result links${complete ? "" : " (list may be incomplete)"}`);
+  return { links: [...links.values()].slice(0, maxResults), complete };
 }
 
 async function readPlace(page) {
@@ -127,8 +133,11 @@ async function scrapePlace(page, href) {
 /**
  * Search Maps and call onPlace(place) for each result, one at a time.
  * shouldStop() is checked between places (cancellation / daily cap).
+ * knownKeys(keys), when given, returns the Set of places to skip.
+ * Returns { scraped, known, missed, listComplete }: missed = places whose page
+ * failed twice; listComplete = Google showed the whole list.
  */
-export async function scrapeMaps({ query, maxResults, onPlace, shouldStop = async () => false, log = () => {} }) {
+export async function scrapeMaps({ query, maxResults, onPlace, knownKeys = null, shouldStop = async () => false, log = () => {} }) {
   const browser = await chromium.launch({
     headless: process.env.SCRAPER_HEADLESS !== "false",
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
@@ -158,16 +167,29 @@ export async function scrapeMaps({ query, maxResults, onPlace, shouldStop = asyn
     await assertNotBlocked(page);
 
     let links;
-    if (found === "feed") links = await collectResultLinks(page, maxResults, shouldStop, log);
+    let listComplete = true;
+    if (found === "feed") ({ links, complete: listComplete } = await collectResultLinks(page, maxResults, shouldStop, log));
     else if (found === "place") links = [page.url()];
     else {
       log("no results on the page");
-      return { scraped: 0 };
+      return { scraped: 0, known: 0, missed: 0, listComplete: false };
+    }
+
+    let known = 0;
+    if (knownKeys) {
+      const seen = await knownKeys(links.map(placeKeyFromUrl).filter(Boolean));
+      const unseen = links.filter((href) => !seen.has(placeKeyFromUrl(href)));
+      known = links.length - unseen.length;
+      links = unseen;
+      log(`${known} already in the CRM, ${links.length} to open`);
     }
 
     const detail = await context.newPage();
     let scraped = 0;
-    for (const href of links) {
+    let missed = 0;
+    const queue = links.map((href) => ({ href, retry: false }));
+    while (queue.length) {
+      const { href, retry } = queue.shift();
       if (await shouldStop()) break;
       try {
         const place = await scrapePlace(detail, href);
@@ -178,11 +200,13 @@ export async function scrapeMaps({ query, maxResults, onPlace, shouldStop = asyn
       } catch (error) {
         // Blocked pages and CRM ingest failures stop the run; only one broken place page is skipped.
         if (error instanceof BlockedError || error.ingest) throw error;
-        log(`skipped a place: ${error.message}`);
+        log(`${retry ? "skipped a place" : "will retry a place"}: ${error.message}`);
+        if (retry) missed++;
+        else queue.push({ href, retry: true });
       }
       await sleep(rand(1500, 3500));
     }
-    return { scraped };
+    return { scraped, known, missed, listComplete };
   } finally {
     await browser.close().catch(() => {});
   }

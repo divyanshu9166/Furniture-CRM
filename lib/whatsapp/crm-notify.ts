@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/db'
 import { engineSendText, engineSendTemplate } from '@/lib/automations/meta-send'
 import { isSessionWindowOpen } from '@/lib/whatsapp/session-window'
+import { MetaApiError } from '@/lib/whatsapp/meta-api'
 import { normalizePhoneForMetaIndia, phoneVariants } from '@/lib/whatsapp/phone-utils'
 
 // ------------------------------------------------------------
@@ -22,6 +23,10 @@ export interface NotifyResult {
     mode?: 'text' | 'template'
     messageId?: string
     error?: string
+    /** Meta's numeric error code, when Meta refused the message. */
+    errorCode?: number
+    /** No clear answer from Meta: the message may have been delivered. */
+    uncertain?: boolean
 }
 
 export interface NotifyArgs {
@@ -115,6 +120,21 @@ export async function notifyContactByWhatsApp(args: NotifyArgs): Promise<NotifyR
             reason: 'Outside 24h window and no approved template configured',
         }
     } catch (err) {
-        return { sent: false, error: err instanceof Error ? err.message : String(err) }
+        const e = err as Error & { metaMessageId?: string; cause?: { code?: string } };
+        if (e?.metaMessageId) {
+          console.error("[crm-notify] sent, but saving it to the inbox failed:", e.message);
+          return { sent: true, messageId: e.metaMessageId };
+        }
+        const refused = err instanceof MetaApiError;
+        const neverLeft = ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"].includes(e?.cause?.code ?? "");
+        return {
+          sent: false,
+          error: err instanceof Error ? err.message : String(err),
+          ...(refused && err.code !== undefined ? { errorCode: err.code } : {}),
+          ...((refused && err.httpStatus >= 500) ||
+          (!refused && !neverLeft && /fetch failed|abort|timed? ?out|socket|ECONNRESET/i.test(`${e?.name} ${e?.message}`))
+            ? { uncertain: true }
+            : {}),
+        };
     }
 }
