@@ -37,6 +37,7 @@ export async function moveInventoryProductToDraft(tx: Tx, productId: number, act
     tx.billOfMaterials.count({ where: { finishedProductId: productId } }),
     tx.productionOrder.count({ where: { finishedProductId: productId } }),
     tx.order.count({ where: { productId } }),
+    tx.orderItem.count({ where: { productId } }),
     tx.quotationItem.count({ where: { productId } }),
     tx.invoiceItem.count({ where: { productId } }),
     tx.purchaseOrderItem.count({ where: { productId } }),

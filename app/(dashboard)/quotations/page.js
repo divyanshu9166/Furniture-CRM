@@ -24,7 +24,10 @@ import {
   X,
 } from 'lucide-react'
 import { moveQuotationToDraft } from '@/app/actions/drafts'
-import Modal from '@/components/Modal'
+import Link from "next/link";
+import Modal from "@/components/Modal";
+import { useSession } from "@/components/AuthProvider";
+import ConvertToOrderDialog from "./ConvertToOrderDialog";
 import { useAlertToast } from '@/components/AlertToastProvider'
 import { createQuotation, getQuotationStats, getQuotations, updateQuotation, updateQuotationStatus } from '@/app/actions/quotations'
 import { getProducts } from '@/app/actions/products'
@@ -695,6 +698,12 @@ export default function QuotationsPage() {
   const [uploadingPaymentQr, setUploadingPaymentQr] = useState(false)
   const [form, setForm] = useState(createInitialForm())
 
+  const [convertingQuotation, setConvertingQuotation] = useState(null);
+  const { data: session } = useSession();
+  const canOrder = Boolean(session?.sections?.includes("orders"));
+  const canConvert = (quotation) =>
+    canOrder && !quotation.order && quotation.statusKey !== "REJECTED";
+
   const loadData = useCallback(async () => {
     const [qRes, pRes, sRes, statRes] = await Promise.all([
       getQuotations(),
@@ -1062,6 +1071,16 @@ export default function QuotationsPage() {
         if (updated) setSelectedQuotation(updated)
       }
     }
+    // Accepted: offer to turn it into an order straight away.
+    const quotation = quotations.find((item) => item.dbId === quotationId);
+    if (status === "APPROVED" && quotation && canOrder && !quotation.order) {
+      openConvert(quotation);
+    }
+  };
+
+  const openConvert = (quotation) => {
+    setSelectedQuotation(null);
+    setConvertingQuotation(quotation)
   }
 
   const handleMoveToDraft = (quotation) => {
@@ -1307,13 +1326,34 @@ export default function QuotationsPage() {
                     value={quotation.statusKey}
                     onClick={e => e.stopPropagation()}
                     onChange={e => { e.stopPropagation(); handleStatusChange(quotation.dbId, e.target.value) }}
+                    disabled={!!quotation.order}
                     className={`px-2 py-1 rounded-lg text-xs border ${statusColors[quotation.statusKey]}`}
                   >
                     {['DRAFT', 'SENT', 'APPROVED', 'REJECTED'].map(status => (
                       <option key={status} value={status}>{status.charAt(0) + status.slice(1).toLowerCase()}</option>
                     ))}
                   </select>
+                  {quotation.order ? (
+                    <Link
+                      href={`/orders?order=${quotation.order.displayId}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="text-xs font-mono text-accent underline truncate"
+                    >
+                      {quotation.order.displayId}
+                    </Link>
+                  ) : canConvert(quotation) ? (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openConvert(quotation);
+                      }}
+                      className="px-2 py-1 rounded-lg text-xs font-medium bg-accent text-white"
+                    >
+                      Create order
+                    </button>
+                  ) : (
                   <span className="text-xs text-muted truncate">{quotation.items.length} items</span>
+                  )}
                 </div>
                 <span className="text-xs text-muted flex-shrink-0">{quotation.date}</span>
               </div>
@@ -1332,15 +1372,17 @@ export default function QuotationsPage() {
                 >
                   <Mail className="w-4 h-4" />
                 </button>
-                <button
-                  onClick={e => { e.stopPropagation(); openEditQuotationModal(quotation) }}
+                {!quotation.order && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); openEditQuotationModal(quotation) }}
                   className="tap-press-sm p-2 rounded-lg hover:bg-accent/10 text-muted hover:text-accent transition-colors"
                   title="Edit"
                 >
                   <Pencil className="w-4 h-4" />
                 </button>
+                )}
                 <button
-                  onClick={e => { e.stopPropagation(); handlePrint(quotation) }}
+                  onClick={(e) => { e.stopPropagation(); handlePrint(quotation) }}
                   className="tap-press-sm p-2 rounded-lg hover:bg-accent/10 text-muted hover:text-accent transition-colors"
                   title="Print"
                 >
@@ -1353,13 +1395,15 @@ export default function QuotationsPage() {
                 >
                   <Download className="w-4 h-4" />
                 </button>
-                <button
-                  onClick={e => { e.stopPropagation(); handleMoveToDraft(quotation) }}
+                {!quotation.order && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); handleMoveToDraft(quotation) }}
                   className="tap-press-sm p-2 rounded-lg hover:bg-red-500/10 text-muted hover:text-red-600 transition-colors ml-auto"
                   title="Move to Draft"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
+                )}
               </div>
             </div>
           ))}
@@ -1396,12 +1440,30 @@ export default function QuotationsPage() {
                     <select
                       value={quotation.statusKey}
                       onChange={e => handleStatusChange(quotation.dbId, e.target.value)}
+                      disabled={!!quotation.order}
                       className={`px-2 py-1 rounded-lg text-xs border ${statusColors[quotation.statusKey]}`}
                     >
                       {['DRAFT', 'SENT', 'APPROVED', 'REJECTED'].map(status => (
                         <option key={status} value={status}>{status.charAt(0) + status.slice(1).toLowerCase()}</option>
                       ))}
                     </select>
+                    {quotation.order ? (
+                      <Link
+                        href={`/orders?order=${quotation.order.displayId}`}
+                        className="block mt-1 text-xs font-mono text-accent underline"
+                      >
+                        {quotation.order.displayId}
+                      </Link>
+                    ) : (
+                      canConvert(quotation) && (
+                        <button
+                          onClick={() => openConvert(quotation)}
+                          className="block mt-1 px-2 py-1 rounded-lg text-xs font-medium bg-accent text-white hover:bg-accent-hover whitespace-nowrap"
+                        >
+                          Create order
+                        </button>
+                      )
+                    )}
                   </td>
                   <td>
                     <div className="ui-actions flex items-center gap-1">
@@ -1419,6 +1481,7 @@ export default function QuotationsPage() {
                       >
                         <Mail className="w-4 h-4" />
                       </button>
+                      {!quotation.order && (
                       <button
                         onClick={() => openEditQuotationModal(quotation)}
                         className="p-1.5 rounded-lg hover:bg-accent/10 text-muted hover:text-accent transition-colors"
@@ -1426,6 +1489,7 @@ export default function QuotationsPage() {
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
+                      )}
                       <button
                         onClick={() => setSelectedQuotation(quotation)}
                         className="p-1.5 rounded-lg hover:bg-accent/10 text-muted hover:text-accent transition-colors"
@@ -1447,6 +1511,7 @@ export default function QuotationsPage() {
                       >
                         <Download className="w-4 h-4" />
                       </button>
+                      {!quotation.order && (
                       <button
                         onClick={() => handleMoveToDraft(quotation)}
                         className="p-1.5 rounded-lg hover:bg-red-500/10 text-muted hover:text-red-600 transition-colors"
@@ -1454,6 +1519,7 @@ export default function QuotationsPage() {
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -2058,12 +2124,31 @@ export default function QuotationsPage() {
                 >
                   <Mail className="w-3.5 h-3.5" /> Email
                 </button>
+                {selectedQuotation.order ? (
+                  <Link
+                    href={`/orders?order=${selectedQuotation.order.displayId}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-accent/40 text-xs text-accent font-mono"
+                  >
+                    Order {selectedQuotation.order.displayId}
+                  </Link>
+                ) : (
+                  <>
+                    {canConvert(selectedQuotation) && (
+                      <button
+                        onClick={() => openConvert(selectedQuotation)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-accent text-white text-xs font-medium hover:bg-accent-hover"
+                      >
+                        Create order
+                      </button>
+                    )}
                 <button
                   onClick={() => openEditQuotationModal(selectedQuotation)}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-border text-xs text-muted hover:text-accent hover:border-accent/40"
                 >
                   <Pencil className="w-3.5 h-3.5" /> Edit
                 </button>
+                </>
+                )}
                 <button
                   onClick={() => handlePrint(selectedQuotation)}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-border text-xs text-muted hover:text-accent hover:border-accent/40"
@@ -2076,12 +2161,14 @@ export default function QuotationsPage() {
                 >
                   <Download className="w-3.5 h-3.5" /> Download
                 </button>
+                {!selectedQuotation.order && (
                 <button
                   onClick={() => handleMoveToDraft(selectedQuotation)}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-500/20 text-xs text-red-700 hover:bg-red-500/10"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Move to Draft
                 </button>
+                )}
               </div>
             </div>
             <div className="overflow-x-auto">
@@ -2092,6 +2179,15 @@ export default function QuotationsPage() {
           </div>
         )}
       </Modal>
+
+      {convertingQuotation && (
+        <ConvertToOrderDialog
+          key={convertingQuotation.dbId}
+          quotation={convertingQuotation}
+          onClose={() => setConvertingQuotation(null)}
+          onConverted={loadData}
+        />
+      )}
     </div>
   )
 }

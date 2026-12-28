@@ -91,11 +91,11 @@ export async function GET(req: NextRequest) {
     ])
 
     const currRevenue = (currInvAgg._sum.subtotal || 0) - (currInvAgg._sum.discount || 0) - (currCreditAgg._sum.amount || 0)
-    const currCogs = currItems.reduce((s, i) => s + i.quantity * (i.product.costPrice || 0), 0)
+    const currCogs = currItems.reduce((s, i) => s + i.quantity * (i.product?.costPrice || 0), 0)
     const currMargin = currRevenue > 0 ? ((currRevenue - currCogs) / currRevenue) * 100 : 0
 
     const prevRevenue = (prevInvAgg._sum.subtotal || 0) - (prevInvAgg._sum.discount || 0) - (prevCreditAgg._sum.amount || 0)
-    const prevCogs = prevItems.reduce((s, i) => s + i.quantity * (i.product.costPrice || 0), 0)
+    const prevCogs = prevItems.reduce((s, i) => s + i.quantity * (i.product?.costPrice || 0), 0)
     const prevMargin = prevRevenue > 0 ? ((prevRevenue - prevCogs) / prevRevenue) * 100 : 0
 
     const marginDrop = currMargin - prevMargin

@@ -7,11 +7,13 @@ import { requireAuth } from '@/lib/auth-helpers'
 import { validateSellableItems } from '@/lib/inventory/products'
 import { revalidatePath } from 'next/cache'
 import { createQuotationSchema, updateQuotationSchema, updateQuotationStatusSchema } from '@/lib/validations/quotation'
+import { liveOrderFor } from "@/lib/commerce/sales-orders";
 import type { Quotation, QuotationItem, QuotationStatus, Contact, Product } from '@prisma/client'
 
 type QuotationWithRelations = Quotation & {
   contact: Contact
-  items: (QuotationItem & { product: Product | null })[]
+  items: (QuotationItem & { product: Product | null })[];
+  orders?: { id: number; displayId: string }[]
 }
 
 const statusDisplay: Record<QuotationStatus, string> = {
@@ -20,6 +22,9 @@ const statusDisplay: Record<QuotationStatus, string> = {
   APPROVED: 'Approved',
   REJECTED: 'Rejected',
 }
+
+const lockedMessage = (orderNo: string) =>
+  `This quotation is now order ${orderNo} and cannot be changed. Cancel that order first.`;
 
 const defaultTerms = [
   'Extra work will be accounted separately.',
@@ -179,6 +184,7 @@ function formatQuotation(quotation: QuotationWithRelations) {
     termsAndConditions: quotation.termsAndConditions,
     status: statusDisplay[quotation.status],
     statusKey: quotation.status,
+    order: quotation.orders?.[0] ?? null,
     items: sortedItems,
   }
 }
@@ -189,6 +195,7 @@ export async function getQuotations() {
     include: {
       contact: true,
       items: { include: { product: true } },
+      orders: { where: { status: { not: "CANCELLED" } }, select: { id: true, displayId: true } },
     },
     orderBy: { date: 'desc' },
   })
@@ -422,6 +429,9 @@ export async function updateQuotation(data: unknown) {
   })
   if (!existing) return { success: false, error: 'Quotation not found' }
 
+  const order = await liveOrderFor(prisma, id);
+  if (order) return { success: false, error: lockedMessage(order.displayId) };
+
   const emailValue = email || undefined
   const addressValue = dispatchAddress || undefined
 
@@ -559,7 +569,9 @@ export async function updateQuotation(data: unknown) {
 export async function updateQuotationStatus(data: unknown) {
   await requireSection("quotations");
   const parsed = updateQuotationStatusSchema.safeParse(data)
-  if (!parsed.success) return { success: false, error: parsed.error.issues[0].message }
+  if (!parsed.success) return { success: false, error: parsed.error.issues[0].message };
+  const order = await liveOrderFor(prisma, parsed.data.id);
+  if (order && parsed.data.status !== "APPROVED") return { success: false, error: lockedMessage(order.displayId) }
 
   await prisma.quotation.update({
     where: { id: parsed.data.id },

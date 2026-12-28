@@ -68,7 +68,7 @@ export async function getDashboardStats() {
     prisma.lead.count({ where: { date: { gte: today } } }),
     prisma.appointment.count({ where: { date: { gte: today }, status: 'Scheduled' } }),
     prisma.order.count({ where: { status: { in: ['CONFIRMED', 'PROCESSING', 'SHIPPED'] } } }),
-    prisma.order.aggregate({ _sum: { amount: true } }),
+    prisma.order.aggregate({ where: { status: { not: "CANCELLED" } }, _sum: { amount: true } }),
     prisma.lead.findMany({
       take: 6,
       orderBy: { date: 'desc' },

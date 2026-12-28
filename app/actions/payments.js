@@ -5,6 +5,17 @@ import { requireSection } from "@/lib/section-access";
 import { prisma } from '@/lib/db';
 import { revalidatePath } from 'next/cache';
 import crypto from 'crypto';
+import { syncOrderPayment } from "@/lib/commerce/order-payments";
+
+/** An order shows paid / part paid from the money recorded against it. */
+async function refreshOrder(orderId) {
+  if (!orderId) return;
+  await prisma.$transaction((tx) => syncOrderPayment(tx, orderId));
+  revalidatePath("/orders");
+}
+
+/** An advance already moved onto a bill must be corrected there, not here. */
+const APPLIED = "This advance is already on a bill. Raise a credit note in Billing instead.";
 
 // Helper: Generate hash for duplicate detection
 const generateReferenceHash = (method, reference) => {
@@ -167,6 +178,8 @@ export async function createDailyPayment(data) {
       }
     });
 
+    await refreshOrder(payment.orderId);
+
     revalidatePath('/payments');
     return { success: true, data: payment };
   } catch (error) {
@@ -185,7 +198,10 @@ export async function createDailyPayment(data) {
 export async function deleteDailyPayment(id) {
   try {
     await requireSection("payments");
+    const existing = await prisma.dailyPayment.findUnique({ where: { id: parseInt(id) } });
+    if (existing?.orderId && existing.invoiceId) return { success: false, error: APPLIED };
     await prisma.dailyPayment.delete({ where: { id: parseInt(id) } });
+    await refreshOrder(existing?.orderId);
     revalidatePath('/payments');
     return { success: true };
   } catch (error) {
@@ -201,6 +217,7 @@ export async function reversePayment(id, reason = '') {
     const original = await prisma.dailyPayment.findUnique({ where: { id: parseInt(id) } });
     if (!original) return { success: false, error: 'Payment not found' };
     if (original.isReversal) return { success: false, error: 'Cannot reverse an already reversed payment' };
+    if (original.orderId && original.invoiceId) return { success: false, error: APPLIED };
 
     const count = await prisma.dailyPayment.count();
     const now = new Date();
@@ -235,6 +252,7 @@ export async function reversePayment(id, reason = '') {
       where: { id: parseInt(id) },
       data: { status: 'Reversed' }
     });
+    await refreshOrder(original.orderId);
 
     revalidatePath('/payments');
     return { success: true, data: reversal };
@@ -252,6 +270,8 @@ export async function markChequeBounced(id, bounceReason = '') {
     if (!payment) return { success: false, error: 'Payment not found' };
     if (payment.method !== 'Cheque') return { success: false, error: 'Only cheque payments can be marked as bounced' };
 
+    if (payment.orderId && payment.invoiceId) return { success: false, error: APPLIED };
+
     const updated = await prisma.dailyPayment.update({
       where: { id: parseInt(id) },
       data: {
@@ -264,6 +284,7 @@ export async function markChequeBounced(id, bounceReason = '') {
         receivedByStaff: { select: { id: true, name: true, email: true } },
       }
     });
+    await refreshOrder(updated.orderId);
 
     revalidatePath('/payments');
     return { success: true, data: updated };

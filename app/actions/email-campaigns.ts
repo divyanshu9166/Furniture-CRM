@@ -75,7 +75,7 @@ async function campaignSender(selected?: string) {
 }
 
 async function triggerAvailable(tx: Prisma.TransactionClient, triggerType: string, excludeId?: number) {
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`email-trigger:${triggerType}`}))`
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`email-trigger:${triggerType}`}))::text`
   return !(await tx.emailCampaign.findFirst({ where: {
     isAutomated: true, triggerType, status: 'SCHEDULED', ...(excludeId ? { id: { not: excludeId } } : {}),
   }, select: { id: true } }));

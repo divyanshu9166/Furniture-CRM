@@ -197,7 +197,7 @@ export async function getProfitAndLoss(fromDate: string, toDate: string, compare
     const netRevenue = salesExGST - returns
 
     // COGS — actual cost of items sold (correct method)
-    const cogs = invoiceItems.reduce((sum, item) => sum + item.quantity * (item.product.costPrice || 0), 0)
+    const cogs = invoiceItems.reduce((sum, item) => sum + item.quantity * (item.product?.costPrice || 0), 0)
     const grossProfit = netRevenue - cogs
     const grossMarginPct = netRevenue > 0 ? (grossProfit / netRevenue) * 100 : 0
 

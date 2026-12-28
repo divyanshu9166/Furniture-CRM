@@ -14,6 +14,7 @@ import {
   Wallet, BadgeIndianRupee, CircleDollarSign,
   SplitSquareHorizontal, Eye, Edit3, XCircle, Truck,
 } from 'lucide-react';
+import Link from "next/link";
 import Modal from '@/components/Modal';
 import { useAlertToast } from '@/components/AlertToastProvider';
 import { useSession } from '@/components/AuthProvider';
@@ -196,11 +197,15 @@ export default function BillingPage() {
   const [submitting, setSubmitting] = useState(false);
   const [exportingInvoice, setExportingInvoice] = useState(false);
   const [preparedInvoiceShare, setPreparedInvoiceShare] = useState(null);
-  const { session } = useSession();
+  const { data: session } = useSession();
   const { notify } = useAlertToast();
   const [invoiceToDraft, setInvoiceToDraft] = useState(null);
   const [movingInvoiceToDraft, setMovingInvoiceToDraft] = useState(false);
   const [editingInvoiceId, setEditingInvoiceId] = useState(null);
+  // Set while editing a bill that was raised from a sales order.
+  const [editingOrderNo, setEditingOrderNo] = useState(null);
+  const [focusBill, setFocusBill] = useState(null);
+  const deepLinkDone = useRef(false);
 
   // POS state
   const [posItems, setPosItems] = useState([]);
@@ -240,7 +245,17 @@ export default function BillingPage() {
     setLoadError(failed?.error || '');
     if (invRes.success) {
       setInvoices(invRes.data);
-      setHeldBills(invRes.data.filter(i => i.isHeld));
+      setHeldBills(invRes.data.filter((i) => i.isHeld));
+      // /billing?bill=INV-0001 (from the Orders page) opens that bill once.
+      if (!deepLinkDone.current) {
+        deepLinkDone.current = true;
+        const wanted = new URLSearchParams(window.location.search).get("bill");
+        const bill = wanted && invRes.data.find((i) => i.id === wanted);
+        if (bill?.isHeld) {
+          setTab("held");
+          setFocusBill(bill.id);
+        } else if (bill) setSelectedInvoice(bill);
+      }
     }
     if (prodRes.success) setProducts(prodRes.data);
     if (staffRes.success) setStaffList(staffRes.data.filter(s => s.status === 'Active'));
@@ -365,6 +380,13 @@ export default function BillingPage() {
   };
 
   const addToPOS = (product) => {
+    if (editingOrderNo) {
+      notify(
+        `The goods on this bill come from order ${editingOrderNo}. Change the order to add products.`,
+        { variant: "danger" },
+      );
+      return;
+    }
     const existing = posItems.find(i => i.id === product.id);
     if (existing) {
       if (existing.qty < product.stock) {
@@ -374,7 +396,8 @@ export default function BillingPage() {
       const normalizedHsn = normalizeHsnCode(product.hsnCode || '');
       const hsnRate = resolveHsnRate(normalizedHsn);
       setPosItems([...posItems, {
-        id: product.id, name: product.name, sku: product.sku,
+        id: product.id,
+          productId: product.id, name: product.name, sku: product.sku,
         price: product.price, qty: 1, stock: product.stock, category: product.category,
         hsnCode: normalizedHsn,
         gstRate: Number.isFinite(hsnRate) ? hsnRate : gstRate,
@@ -419,6 +442,7 @@ export default function BillingPage() {
     setPosDeliveryAddress('');
     setPosItems([]);
     setEditingInvoiceId(null);
+    setEditingOrderNo(null);
     paymentAutoFillRef.current = true;
     setPosCustomer({ name: '', phone: '', address: '', gstNumber: '' });
     setCustomerProfile(null);
@@ -481,8 +505,9 @@ export default function BillingPage() {
         address: posCustomer.address,
         gstNumber: posCustomer.gstNumber,
         deliveryAddress: posDeliveryAddress || undefined,
-        items: posItems.map(i => ({
-          productId: i.id,
+        items: posItems.map((i) => ({
+          // Order lines such as installation or freight have no product.
+          productId: i.productId ?? undefined,
           name: i.name,
           sku: i.sku || '',
           quantity: i.qty,
@@ -550,10 +575,19 @@ export default function BillingPage() {
         address: recordedBuyer?.address ?? contact.address ?? inv.address ?? '',
         gstNumber: recordedBuyer ? recordedBuyer.gstNumber || '' : contact.gstNumber || inv.gstNumber || '',
       });
-      setPosItems(invoice.items.map(item => {
-        const stock = (item.product?.stock ?? 0) + (invoice.heldAt ? 0 : item.quantity);
+      // Each cart row needs its own id: order lines can have no product, or repeat one.
+      const seen = new Set();
+      setPosItems(invoice.items.map((item, index) => {
+          const unique = item.productId !== null && !seen.has(item.productId);
+          if (unique) seen.add(item.productId);
+          // An order's bill does not draw stock here, so stock cannot limit it.
+          const stock =
+            invoice.orderId || item.productId === null
+              ? Infinity
+              : (item.product?.stock ?? 0) + (invoice.heldAt ? 0 : item.quantity);
         return {
-          id: item.productId,
+          id: unique ? item.productId : -(index + 1),
+            productId: item.productId,
           name: item.name,
           sku: item.sku || '',
           price: item.price,
@@ -584,6 +618,7 @@ export default function BillingPage() {
       }
       setSelectedInvoice(null);
       setEditingInvoiceId(invoice.id);
+      setEditingOrderNo(invoice.order?.displayId ?? null);
       setTab('pos');
     } catch (err) {
       notify(err?.message || 'Failed to load invoice', { variant: 'danger' });
@@ -1081,7 +1116,7 @@ export default function BillingPage() {
           ) : (
             <div className="ui-stat-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {heldBills.map(inv => (
-                <div key={inv.dbId} className="glass-card p-5">
+                <div key={inv.dbId} className={`glass-card p-5 ${focusBill === inv.id ? "ring-2 ring-accent" : ""}`}>
                   <div className="flex items-center justify-between mb-3">
                     <span className="font-mono text-accent font-semibold text-sm">{inv.id}</span>
                     <span className="text-xs text-muted">{inv.date} {inv.time}</span>
@@ -1097,7 +1132,25 @@ export default function BillingPage() {
                     <span className="text-sm text-muted">Total</span>
                     <span className="text-lg font-bold text-accent">{formatFullCurrency(inv.total)}</span>
                   </div>
+                  {inv.orderNo && (
+                    <p className="text-xs text-muted mb-3">
+                      From order{" "}
+                      <Link href={`/orders?order=${inv.orderNo}`} className="text-accent underline">
+                        {inv.orderNo}
+                      </Link>
+                      . Any advance on it is applied when you finalize.
+                    </p>
+                  )}
                   <div className="ui-actions flex gap-2">
+                    {session?.user?.role === "ADMIN" && (
+                      <button
+                        onClick={() => handleEditInvoice(inv)}
+                        disabled={submitting}
+                        className="flex items-center justify-center px-3 py-2 bg-surface border border-border text-muted rounded-xl text-xs font-medium hover:text-accent hover:border-accent/40 transition-colors disabled:opacity-50"
+                      >
+                        Edit
+                      </button>
+                    )}
                     <button onClick={() => handleFinalizeHeld(inv)} disabled={submitting}
                       className="flex-1 flex items-center justify-center gap-1.5 py-2 bg-accent text-white rounded-xl text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-50">
                       <PlayCircle className="w-3.5 h-3.5" /> Finalize
@@ -1237,6 +1290,16 @@ export default function BillingPage() {
                 )}
               </div>
 
+              {editingOrderNo && (
+                <p className="mb-3 rounded-xl border border-blue-500/20 bg-blue-500/10 px-3 py-2 text-xs text-blue-700">
+                  Bill for order{" "}
+                  <Link href={`/orders?order=${editingOrderNo}`} className="font-semibold underline">
+                    {editingOrderNo}
+                  </Link>
+                  . Products and quantities come from the order; you can set rate, HSN, GST and notes.
+                </p>
+              )}
+
               {posItems.length === 0 ? (
                 <div className="text-center py-10 text-muted">
                   <ShoppingBag className="w-10 h-10 mx-auto mb-2 opacity-20" />
@@ -1254,11 +1317,13 @@ export default function BillingPage() {
                   </div>
                   {posItems.map(item => {
                     const hsnMatch = hsnCodes.find(h => h.code === item.hsnCode);
+                    // Goods on an order's bill follow the order.
+                    const locked = !!editingOrderNo && item.productId != null;
                     return (
                       <div key={item.id} className="ui-pos-item grid grid-cols-12 gap-3 items-center bg-surface rounded-xl p-3">
                         <div className="col-span-5 min-w-0">
                           <p className="text-sm font-medium text-foreground truncate">{item.name}</p>
-                          <p className="text-[10px] text-muted font-mono mt-0.5">{item.sku} · {item.category}</p>
+                          <p className="text-[10px] text-muted font-mono mt-0.5">{[item.sku, item.category].filter(Boolean).join(" · ")}</p>
                           <div className="mt-2 flex flex-wrap items-center gap-2">
                             <span className="text-[9px] uppercase tracking-wider text-muted">HSN</span>
                             <input
@@ -1289,13 +1354,16 @@ export default function BillingPage() {
                             className="w-full text-center text-sm font-medium bg-transparent border border-border rounded-lg py-1.5 focus:border-accent/50 outline-none" />
                         </div>
                         <div className="col-span-2 flex items-center justify-center gap-1" data-label="Quantity">
-                          <button onClick={() => updateQty(item.id, item.qty - 1)} className="w-7 h-7 rounded-lg bg-surface-hover border border-border flex items-center justify-center text-muted hover:text-foreground transition-colors">
+                          <button onClick={() => updateQty(item.id, item.qty - 1)} disabled={locked}
+                            className="w-7 h-7 rounded-lg bg-surface-hover border border-border flex items-center justify-center text-muted hover:text-foreground transition-colors disabled:opacity-30">
                             <Minus className="w-3 h-3" />
                           </button>
-                          <input type="number" value={item.qty} min="1" max={item.stock}
-                            onChange={e => updateQty(item.id, parseInt(e.target.value) || 1)}
-                            className="w-10 text-center text-sm font-semibold bg-transparent border border-border rounded-lg py-1.5 focus:border-accent/50 outline-none" />
-                          <button onClick={() => updateQty(item.id, item.qty + 1)} className="w-7 h-7 rounded-lg bg-surface-hover border border-border flex items-center justify-center text-muted hover:text-foreground transition-colors">
+                          <input type="number" value={item.qty} min="1" max={Number.isFinite(item.stock) ? item.stock : undefined}
+                            disabled={locked}
+                            onChange={(e) => updateQty(item.id, parseInt(e.target.value) || 1)}
+                            className="w-10 text-center text-sm font-semibold bg-transparent border border-border rounded-lg py-1.5 focus:border-accent/50 outline-none disabled:opacity-60" />
+                          <button onClick={() => updateQty(item.id, item.qty + 1)} disabled={locked}
+                            className="w-7 h-7 rounded-lg bg-surface-hover border border-border flex items-center justify-center text-muted hover:text-foreground transition-colors disabled:opacity-30">
                             <Plus className="w-3 h-3" />
                           </button>
                         </div>
@@ -1303,9 +1371,11 @@ export default function BillingPage() {
                           <p className="text-sm font-semibold text-foreground">{formatFullCurrency(item.price * item.qty)}</p>
                         </div>
                         <div className="col-span-1 flex justify-end">
+                          {!locked && (
                           <button onClick={() => setPosItems(posItems.filter(i => i.id !== item.id))} className="p-1.5 rounded-lg hover:bg-red-500/10 text-muted hover:text-red-600 transition-colors">
                             <X className="w-3.5 h-3.5" />
                           </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -1424,6 +1494,26 @@ export default function BillingPage() {
                       </button>
                     ))}
                   </div>
+                )}
+
+                {/* Billing these goods here would take them out of stock a second time */}
+                {!editingInvoiceId && customerProfile?.unbilledOrders?.length > 0 && (
+                  <p
+                    role="alert"
+                    className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700"
+                  >
+                    This customer has orders without a bill:{" "}
+                    {customerProfile.unbilledOrders.slice(0, 4).map((orderNo, i) => (
+                      <span key={orderNo}>
+                        {i > 0 && ", "}
+                        <Link href={`/orders?order=${orderNo}`} className="font-semibold underline">
+                          {orderNo}
+                        </Link>
+                      </span>
+                    ))}
+                    . To bill those goods, open the order and use Create bill, so stock is not
+                    deducted twice.
+                  </p>
                 )}
 
                 {/* Returning customer banner */}
@@ -1736,6 +1826,14 @@ export default function BillingPage() {
                 </div>
                 <div className="text-right">
                   <p className="text-lg font-bold text-foreground">{selectedInvoice.id}</p>
+                  {selectedInvoice.orderNo && (
+                    <Link
+                      href={`/orders?order=${selectedInvoice.orderNo}`}
+                      className="text-xs text-accent underline"
+                    >
+                      Order {selectedInvoice.orderNo}
+                    </Link>
+                  )}
                   <p className="text-xs text-muted">{selectedInvoice.date}{selectedInvoice.time ? ` · ${selectedInvoice.time}` : ''}</p>
                   {selectedInvoice.dueDate && <p className="text-xs text-warning mt-0.5">Due: {selectedInvoice.dueDate}</p>}
                 </div>
@@ -1909,10 +2007,12 @@ export default function BillingPage() {
                     className="flex items-center justify-center gap-2 px-4 py-2.5 bg-surface border border-border text-muted rounded-xl text-sm font-medium hover:text-purple-700 hover:border-purple-700/30 transition-colors">
                     <RotateCcw className="w-4 h-4" /> Credit Note
                   </button>
+                  {!selectedInvoice.orderNo && (
                   <button onClick={handleMoveInvoiceToDraft}
                     className="flex items-center justify-center gap-2 px-4 py-2.5 bg-red-500/10 border border-red-500/20 text-red-700 rounded-xl text-sm font-medium hover:bg-red-500/20 transition-colors">
                     <Trash2 className="w-4 h-4" /> Move to Draft
                   </button>
+                  )}
                   <button onClick={() => setShowCancelConfirm(true)}
                     className="flex items-center justify-center gap-2 px-4 py-2.5 bg-surface border border-border text-muted rounded-xl text-sm font-medium hover:text-red-600 hover:border-red-600/30 transition-colors">
                     <Ban className="w-4 h-4" /> Cancel

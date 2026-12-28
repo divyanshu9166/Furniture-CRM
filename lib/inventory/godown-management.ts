@@ -5,7 +5,7 @@ import { lockProducts, prepareStock } from './stock'
 
 type Tx = Prisma.TransactionClient
 async function lockConfiguration(tx: Tx, kind: 'godowns' | 'branches') {
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`inventory-config:${kind}`}))`
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`inventory-config:${kind}`}))::text`
 }
 
 export async function saveBranch(tx: Tx, input: unknown, id?: number) {

@@ -1,5 +1,6 @@
 import "server-only";
 import { prisma } from "@/lib/db";
+import { summariseLines } from "@/lib/commerce/order-rules";
 import { buildGoogleReviewUrl } from "@/lib/review-qr/draft-prompt";
 import { newReviewQrCode } from "@/lib/review-qr/service";
 import {
@@ -53,7 +54,9 @@ async function findDelivered(from: Date, to: Date): Promise<DeliveredOrder[]> {
   const [orders, custom] = await Promise.all([
     prisma.order.findMany({
       where: { id: { notIn: ids("order") }, status: "DELIVERED", deliveryDate: { gte: from, lte: to } },
-      select: { id: true, product: { select: { name: true } }, contact },
+      select: { id: true,
+        quantity: true, product: { select: { name: true } },
+        items: { select: { name: true, quantity: true, kind: true }, orderBy: { sortOrder: "asc" } }, contact },
       orderBy: { deliveryDate: "asc" },
       take: MAX_PER_RUN,
     }),
@@ -70,7 +73,7 @@ async function findDelivered(from: Date, to: Date): Promise<DeliveredOrder[]> {
     }),
   ]);
   return [
-    ...orders.map((o) => ({ orderKey: `order:${o.id}`, itemName: o.product.name, contact: o.contact })),
+    ...orders.map((o) => ({ orderKey: `order:${o.id}`, itemName: summariseLines(o.items, { name: o.product?.name, quantity: o.quantity }).product, contact: o.contact })),
     ...custom.map((o) => ({ orderKey: `custom:${o.id}`, itemName: o.type, contact: o.contact })),
   ];
 }

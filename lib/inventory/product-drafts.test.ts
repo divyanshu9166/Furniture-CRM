@@ -10,7 +10,8 @@ import { restoreProductStockSnapshot } from './product-stock-snapshot'
 // a copy-on-commit fixture, including failures after a draft/cleanup is written.
 const links = {
   bomItem: 'rawMaterialId', billOfMaterials: 'finishedProductId', productionOrder: 'finishedProductId',
-  order: 'productId', quotationItem: 'productId', invoiceItem: 'productId',
+  order: 'productId',
+  orderItem: "productId", quotationItem: 'productId', invoiceItem: 'productId',
   purchaseOrderItem: 'productId', purchaseReturnItem: 'productId',
   materialConsumption: 'rawMaterialId', scrapInventory: 'rawMaterialId',
   customOrderInventory: 'productId', godownTransferItem: 'productId', customOrder: 'referenceProductId',

@@ -25,6 +25,7 @@ export async function getInvoices() {
       contact: true,
       items: { orderBy: { id: 'asc' } },
       salesperson: true,
+      order: { select: { displayId: true } },
       payments: { orderBy: { date: 'desc' } },
       creditNotes: { orderBy: { date: 'desc' } },
     },
@@ -36,6 +37,7 @@ export async function getInvoices() {
     data: invoices.map(inv => ({
       id: inv.displayId,
       dbId: inv.id,
+      orderNo: inv.order?.displayId ?? null,
       customer: (inv.documentSnapshot as InvoiceSnapshot | null)?.buyer.customer ?? inv.contact.name,
       phone: (inv.documentSnapshot as InvoiceSnapshot | null)?.buyer.phone ?? inv.contact.phone,
       email: inv.contact.email,
@@ -109,6 +111,7 @@ export async function getInvoice(id: number) {
     include: {
       contact: true,
       items: { include: { product: true }, orderBy: { id: 'asc' } },
+      order: { select: { displayId: true } },
       salesperson: true,
       payments: { orderBy: { date: 'desc' } },
       creditNotes: { orderBy: { date: 'desc' } },
@@ -124,7 +127,7 @@ async function billingAction<T>(roles: ('ADMIN' | 'MANAGER' | 'STAFF')[], operat
   try {
     const session = await requireRole(...roles)
     const data = await operation(session.user.name)
-    for (const path of ['/billing', '/inventory', '/godowns']) revalidatePath(path)
+    for (const path of ['/billing', '/inventory', '/godowns', "/orders"]) revalidatePath(path)
     return { success: true as const, data }
   } catch (error) { return { success: false as const, error: inventoryError(error) } }
 }
@@ -216,7 +219,9 @@ export async function getCustomerProfile(phone: string, contactId?: number) {
     },
     orders: {
       where: { status: { not: 'CANCELLED' as const } },
-      select: { amount: true, date: true },
+      select: {
+        displayId: true, amount: true, date: true,
+        invoices: { where: { invoiceStatus: { not: "CANCELLED" as const } }, select: { heldAt: true } } },
       orderBy: { date: 'desc' as const },
     },
     customOrders: {
@@ -246,8 +251,10 @@ export async function getCustomerProfile(phone: string, contactId?: number) {
   if (!user.sections.includes("orders")) contact.orders = [];
   if (!user.sections.includes("custom-orders")) contact.customOrders = [];
 
-  const totalInvoiceValue = contact.invoices.reduce((s, i) => s + Math.max(0, i.total - i.creditNotes.reduce((n, credit) => n + credit.amount, 0)), 0)
-  const totalOrderValue   = contact.orders.reduce((s, o) => s + o.amount, 0)
+  const totalInvoiceValue = contact.invoices.reduce((s, i) => s + Math.max(0, i.total - i.creditNotes.reduce((n, credit) => n + credit.amount, 0)), 0);
+  // An issued bill already counts in totalInvoiceValue.
+  const totalOrderValue   = contact.orders.filter((o) => !o.invoices.some((i) => !i.heldAt))
+    .reduce((s, o) => s + o.amount, 0)
   const totalCustomValue  = contact.customOrders.reduce((s, c) => s + (c.quotedPrice || 0), 0)
 
   const allDates = [
@@ -270,6 +277,10 @@ export async function getCustomerProfile(phone: string, contactId?: number) {
       gstNumber: contact.gstNumber,
       invoiceCount: contact.invoices.length,
       orderCount: contact.orders.length,
+      // Billing these from the Orders page avoids taking the same goods from stock twice.
+      unbilledOrders: contact.orders
+        .filter((o) => !o.invoices.length && o.date.getTime() > Date.now() - 90 * 86_400_000)
+        .map((o) => o.displayId),
       customOrderCount: contact.customOrders.length,
       totalInvoiceValue,
       totalOrderValue,

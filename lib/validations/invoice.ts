@@ -4,7 +4,8 @@ const money = z.number().int().min(0).max(2147483647)
 const id = z.number().int().positive()
 
 export const invoiceItemSchema = z.object({
-  productId: id,
+  // Absent only for custom items / service charges on a bill raised from an order.
+  productId: id.optional(),
   name: z.string(),
   sku: z.string(),
   quantity: z.number().int().positive().max(1000000),

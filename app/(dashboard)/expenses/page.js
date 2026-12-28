@@ -40,7 +40,7 @@ const monthStr = () => new Date().toISOString().slice(0, 7); // YYYY-MM
 const startOfMonth = () => monthStr() + '-01';
 
 export default function ExpensesPage() {
-  const { session } = useSession();
+  const { data: session } = useSession();
   const alertToast = useAlertToast?.() || { notify: (m) => alert(m) };
   // ─── TAB & CORE STATE ──────────────────────────
   const [tab, setTab] = useState('today');

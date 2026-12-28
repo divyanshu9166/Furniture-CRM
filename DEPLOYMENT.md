@@ -195,3 +195,19 @@ entry is needed. Each one does nothing until it is switched on in the CRM.
 - `REVIEW_AI_DRAFTS_PER_HOUR` (default 120) caps AI review drafts per QR code.
 - Set `DOMAIN` in `.env`: review links sent to customers are built from it.
 - Check the logs: `docker compose logs app | grep "\[growth\]"`.
+
+## 7. Quotation → Order → Bill
+
+| Step | Where | What happens |
+| --- | --- | --- |
+| Create order | Quotations → *Create order* (also offered when set to Approved) | All lines, discount, charges and GST are copied; the quotation is locked; an advance can be recorded |
+| Move the order | Orders → *Manage* | Confirmed → Processing → Shipped → Delivered; quotation orders take stock once, at Delivered |
+| Bill it | Orders → *Manage* → *Create bill* | A held (draft) bill; fill HSN and finalize in Billing; advances move onto it |
+
+- Counter orders (*New Offline Order*) still take stock when created. A bill raised from any order never moves stock.
+- Bill an order from the order itself. A separate POS bill for the same goods takes them from stock again.
+- Cancelling: a draft bill is cancelled first; an issued bill needs a full credit note; advances that are not on a
+  bill are reversed in Daily Payments first.
+- Not covered: part deliveries and reserving stock for open orders.
+- Migration `20261228120000_sales_order_flow` adds the links and one line per existing order. It marks existing
+  counter and Shopify orders as already taken from stock. Back up the database before deploying.

@@ -19,6 +19,8 @@ import {
 } from '@prisma/client'
 
 import { activeStaff, nextDocumentId } from '@/lib/commerce/documents'
+import { netReceived } from "@/lib/commerce/order-rules";
+import { liveOrderFor } from "@/lib/commerce/sales-orders";
 import { moveInventoryProductToDraft, moveInventoryProductsToDraft, restoreEmptyGodownStocks } from '@/lib/inventory/product-drafts'
 import { restoreProductHistory } from '@/lib/inventory/product-history'
 import { restoreProductStockSnapshot } from '@/lib/inventory/product-stock-snapshot'
@@ -350,20 +352,32 @@ export async function moveOrderToDraft(orderId: number) {
       contact: true,
       product: { select: { id: true, name: true, sku: true, price: true, sold: true } },
       godown: { select: { id: true, name: true } },
+        items: true,
+        dailyPayments: true,
+        invoices: { where: { invoiceStatus: { not: "CANCELLED" } }, select: { displayId: true } },
     },
   })
-  if (!order) return { success: false, error: 'Order not found' }
+  if (!order) return { success: false, error: 'Order not found' };
+    // Documents that link to others are cancelled, never deleted.
+    if (order.invoices.length)
+      return { success: false, error: `This order is billed (${order.invoices[0].displayId}). Cancel the bill first.` };
+    if (order.quotationId || order.productId === null || order.items.length > 1)
+      return { success: false, error: "This order came from a quotation. Cancel it instead of deleting it." };
+    if (netReceived(order.dailyPayments) > 0)
+      return { success: false, error: "Money is recorded against this order. Refund or reverse it first." };
+    const productId: number = order.productId
 
   const now = new Date()
   const expiresAt = getDraftExpiry(now)
-  const shouldDeductStock = ['STORE', 'SHOPIFY'].includes(order.source)
+  // Give stock back only if this order is still holding it.
+    const shouldDeductStock = order.stockIssuedAt !== null
 
   const snapshot = {
     displayId: order.displayId,
     customer: order.contact.name,
     phone: order.contact.phone,
     address: order.contact.address,
-    productId: order.productId,
+    productId:productId,
     productName: order.product?.name,
     productSku: order.product?.sku,
     quantity: order.quantity,
@@ -375,6 +389,7 @@ export async function moveOrderToDraft(orderId: number) {
     deliveryDate: order.deliveryDate?.toISOString() || null,
     notes: order.notes,
     godownId: order.godownId,
+      stockIssued: order.stockIssuedAt !== null,
     godownName: order.godown?.name || null,
     title: order.contact.name,
     subtitle: order.product?.name ? `${order.product.name} · Qty ${order.quantity}` : 'Order',
@@ -384,11 +399,11 @@ export async function moveOrderToDraft(orderId: number) {
     await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`
     const current = await tx.order.findUnique({ where: { id: orderId } })
     if (!current || current.updatedAt.getTime() !== order.updatedAt.getTime()) throw new Error('Order changed. Refresh before moving it to drafts.')
-    await lockProducts(tx, [order.productId])
+    await lockProducts(tx, [productId])
     if (shouldDeductStock) {
       if (order.godownId) {
         await adjustGodownStockWithTx(tx, {
-          productId: order.productId,
+          productId:productId,
           godownId: order.godownId,
           quantity: order.quantity,
           entryType: 'IN',
@@ -398,16 +413,16 @@ export async function moveOrderToDraft(orderId: number) {
           createdBy: 'Orders',
           reverseBatches: true,
         })
-        const currentProduct = await tx.product.findUniqueOrThrow({ where: { id: order.productId } })
+        const currentProduct = await tx.product.findUniqueOrThrow({ where: { id:productId } })
         const newSold = Math.max(0, currentProduct.sold - order.quantity)
-        await tx.product.update({ where: { id: order.productId }, data: { sold: newSold } })
+        await tx.product.update({ where: { id:productId }, data: { sold: newSold } })
       } else {
-        const product = await tx.product.findUnique({ where: { id: order.productId }, select: { sold: true } })
+        const product = await tx.product.findUnique({ where: { id:productId }, select: { sold: true } })
         if (!product) throw new Error('Product not found')
         const newSold = Math.max(0, (product.sold || 0) - order.quantity)
-        await moveTotalStock(tx, order.productId, order.quantity, 'IN', { referenceType: 'Order', referenceId: order.id, notes: `Reversal for deleted order ${order.displayId}`, createdBy: 'Orders', reverseBatches: true })
+        await moveTotalStock(tx,productId, order.quantity, 'IN', { referenceType: 'Order', referenceId: order.id, notes: `Reversal for deleted order ${order.displayId}`, createdBy: 'Orders', reverseBatches: true })
         await tx.product.update({
-          where: { id: order.productId },
+          where: { id:productId },
           data: { sold: newSold },
         })
       }
@@ -444,6 +459,9 @@ export async function moveQuotationToDraft(quotationId: number) {
     include: { contact: true, items: true },
   })
   if (!quotation) return { success: false, error: 'Quotation not found' }
+
+  const linked = await liveOrderFor(prisma, quotationId);
+  if (linked) return { success: false, error: `This quotation is order ${linked.displayId}. Cancel that order first.` };
 
   const now = new Date()
   const expiresAt = getDraftExpiry(now)
@@ -615,7 +633,10 @@ export async function moveInvoiceToDraft(invoiceId: number) {
   await inventoryTransaction(prisma, async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${invoiceId} FOR UPDATE`
     const current = await tx.invoice.findUnique({ where: { id: invoiceId }, include: { payments: true, creditNotes: true, eWayBills: true } })
-    if (!current || current.updatedAt.getTime() !== invoice.updatedAt.getTime()) throw new Error('Invoice changed; refresh before moving to drafts')
+    if (!current || current.updatedAt.getTime() !== invoice.updatedAt.getTime()) throw new Error('Invoice changed; refresh before moving to drafts');
+      // An order's bill has no stock history of its own, so the check below would not protect it.
+      if (current.orderId)
+        throw new Error("This bill belongs to a sales order. Cancel it instead of moving it to drafts")
     if (current.amountPaid || current.payments.length || current.creditNotes.length || current.eWayBills.length || await tx.dailyPayment.count({ where: { invoiceId } }) || await tx.stockLedger.count({ where: { referenceType: 'Invoice', referenceId: invoiceId } })) throw new Error('Invoice has stock/financial history. Cancel an unpaid invoice or use a credit note; do not delete its audit trail')
     await tx.draft.create({
       data: {
@@ -1132,8 +1153,9 @@ export async function restoreFromDraft(draftId: number) {
 
     const productId = data.productId as number
     const quantity = data.quantity as number
-    const orderSource = coerceEnum(data.source, orderSourceValues, OrderSource.STORE)
-    const shouldDeductStock = ['STORE', 'SHOPIFY'].includes(orderSource)
+    const orderSource = coerceEnum(data.source, orderSourceValues, OrderSource.STORE);
+      // Older drafts have no flag: they had taken stock if the source does.
+    const shouldDeductStock = ['STORE', 'SHOPIFY'].includes(orderSource) && data.stockIssued !== false
 
     let contact = await prisma.contact.findFirst({ where: { phone: data.phone as string } })
     if (!contact) {
@@ -1207,6 +1229,16 @@ export async function restoreFromDraft(draftId: number) {
           deliveryDate: data.deliveryDate ? new Date(data.deliveryDate as string) : null,
           notes: (data.notes as string) || null,
           godownId: targetGodownId,
+            stockIssuedAt: shouldDeductStock ? new Date() : null,
+            items: {
+              create: {
+                productId,
+                name: product.name,
+                sku: product.sku,
+                quantity,
+                price: Math.round((data.amount as number) / Math.max(1, quantity)),
+              },
+            },
         },
       })
 

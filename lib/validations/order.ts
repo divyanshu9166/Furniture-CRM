@@ -13,8 +13,33 @@ export const createOrderSchema = z.object({
 })
 
 export const updateOrderStatusSchema = z.object({
-  id: z.number(),
+  id: z.number().int().positive(),
   status: z.enum(['CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED']),
+  // Where the goods leave from on delivery; null = any location.
+  godownId: z.number().int().positive().nullable().optional(),
+});
+
+const calendarDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a valid date").optional();
+const advanceFields = {
+  amount: z.number().int("Enter whole rupees").positive().max(2147483647),
+  method: z.enum(["Cash", "UPI", "Card", "Bank Transfer", "Cheque"]),
+  reference: z.string().max(100).optional(),
+};
+
+export const convertQuotationSchema = z.object({
+  quotationId: z.number().int().positive(),
+  expectedDate: calendarDay,
+  godownId: z.number().int().positive().optional(),
+  advance: z.object(advanceFields).optional(),
+});
+
+export const billOrderSchema = z.object({
+  orderId: z.number().int().positive(),
+  placeOfSupply: z.string().max(80).optional(),
+  dueDate: calendarDay,
+});
+
+export const orderAdvanceSchema = z.object({ orderId: z.number().int().positive(), ...advanceFields,
 })
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>

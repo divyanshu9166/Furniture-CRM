@@ -5,8 +5,10 @@ export function assertId(id: number) { if (!Number.isSafeInteger(id) || id <= 0)
 
 // An advisory lock serializes numbering without deleting or renumbering old
 // documents. Scan numeric suffixes, rather than count() or newest row ID.
-export async function nextDocumentId(tx: Prisma.TransactionClient, model: 'invoice' | 'creditNote' | 'purchaseOrder' | 'purchaseReturn' | 'customOrder' | 'fieldVisit', prefix: string, padding = 4) {
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`document:${model}`}))`
+export async function nextDocumentId(tx: Prisma.TransactionClient, model: 'invoice' | 'creditNote' | 'purchaseOrder' | 'purchaseReturn' | 'customOrder' | 'fieldVisit'
+    | "order"
+    | "dailyPayment", prefix: string, padding = 4) {
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`document:${model}`}))::text`
   const rows: { displayId: string }[] = await (tx[model] as any).findMany({ where: { displayId: { startsWith: prefix } }, select: { displayId: true } })
   const suffixes = rows.map(row => row.displayId.slice(prefix.length)).filter(value => /^\d+$/.test(value)).map(Number)
   const next = suffixes.reduce((maximum, suffix) => Math.max(maximum, suffix), 0) + 1
@@ -16,7 +18,7 @@ export async function nextDocumentId(tx: Prisma.TransactionClient, model: 'invoi
 
 export async function billingContact(tx: Prisma.TransactionClient, data: { customer: string; phone: string; address?: string; gstNumber?: string }, updateExisting = true) {
   const canonical = normalizePhoneForMetaIndia(data.phone)
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`contact:${canonical}`}))`
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`contact:${canonical}`}))::text`
   // Match established identities without rewriting historical phone numbers.
   const candidates = [...new Set([data.phone, canonical, `+${canonical}`, canonical.length === 12 && canonical.startsWith('91') ? canonical.slice(2) : canonical])]
   const contact = await tx.contact.findFirst({ where: { phone: { in: candidates } }, orderBy: { id: 'asc' } })

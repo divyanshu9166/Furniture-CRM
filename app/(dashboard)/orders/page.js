@@ -17,6 +17,7 @@ import ReturningCustomerCard from '@/components/ReturningCustomerCard';
 import { searchContacts, getCustomerProfile } from '@/app/actions/invoices';
 import { moveOrderToDraft } from '@/app/actions/drafts';
 import { useSearchParams } from 'next/navigation';
+import OrderPanel from "./OrderPanel";
 
 const orderStatuses = ['All', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled'];
 const orderSources = ['All', 'Store', 'Shopify'];
@@ -107,6 +108,7 @@ function OrdersPageInner() {
 
   const [orderToDraft, setOrderToDraft] = useState(null);
   const [deletingOrder, setDeletingOrder] = useState(false);
+  const [openOrderId, setOpenOrderId] = useState(null);
 
   useEffect(() => {
     Promise.all([getOrders(), getMarketplaceChannels(), getProducts(), getGodowns()]).then(([ordersRes, channelsRes, productsRes, godownsRes]) => {
@@ -119,6 +121,11 @@ function OrdersPageInner() {
         setSelectedGodownId(defaultGodown ? String(defaultGodown.id) : '');
       }
       setLoading(false);
+
+        // /orders?order=ORD-0001 (from a quotation or a bill) opens that order.
+        const wanted = searchParams.get("order");
+        const match = wanted && ordersRes.success && ordersRes.data.find((o) => o.id === wanted);
+        if (match) setOpenOrderId(match.dbId);
       
       const prefillCustomer = searchParams.get('customer');
       const prefillPhone = searchParams.get('phone');
@@ -128,6 +135,13 @@ function OrdersPageInner() {
       }
     });
   }, [searchParams]);
+
+  // Delivery and cancellation move stock, so reload products with the orders.
+  const reload = useCallback(async () => {
+    const [ordersRes, productsRes] = await Promise.all([getOrders(), getProducts()]);
+    if (ordersRes.success) setOrders(ordersRes.data);
+    if (productsRes.success) setProducts(productsRes.data);
+  }, []);
 
   const resetOfflineOrderForm = () => {
     const defaultGodown = godowns.find(g => g.isDefault) || godowns[0];
@@ -249,8 +263,11 @@ function OrdersPageInner() {
     (o.customer.toLowerCase().includes(search.toLowerCase()) || o.id.toLowerCase().includes(search.toLowerCase()) || o.product.toLowerCase().includes(search.toLowerCase()))
   ), [statusFilter, sourceFilter, search, orders]);
 
-  const totalRevenue = orders.filter(o => o.payment === 'Paid').reduce((s, o) => s + o.amount, 0);
-  const pendingPayment = orders.filter(o => o.payment !== 'Paid').reduce((s, o) => s + o.amount, 0);
+  const liveOrders = orders.filter((o) => o.status !== "Cancelled");
+  const totalRevenue = liveOrders
+    .filter((o) => o.payment === 'Paid').reduce((s, o) => s + o.amount, 0);
+  const pendingPayment = liveOrders
+    .filter((o) => o.payment !== 'Paid').reduce((s, o) => s + o.amount, 0);
 
   if (loading) {
     return (
@@ -341,6 +358,19 @@ function OrdersPageInner() {
       ch.id === channelId ? { ...ch, connected: !ch.connected } : ch
     ));
   };
+
+  const getLinks = (order) =>
+    (order.quotationNo || order.billNo) && (
+      <p className="text-[10px] text-muted font-mono mt-0.5">
+        {order.quotationNo && <span>from {order.quotationNo}</span>}
+        {order.quotationNo && order.billNo && " · "}
+        {order.billNo && (
+          <span>
+            {order.billDraft ? "draft bill" : "bill"} {order.billNo}
+          </span>
+        )}
+      </p>
+    );
 
   const getSourceBadge = (source) => {
     const config = sourceConfig[source] || sourceConfig.Store;
@@ -433,11 +463,13 @@ function OrdersPageInner() {
             {filtered.length === 0 ? (
               <div className="text-center py-10 text-muted text-sm glass-card">No orders match your filters</div>
             ) : filtered.map(order => (
-              <div key={order.id} className="glass-card p-4 active:scale-[0.99] transition-transform">
+              <div key={order.id} onClick={() => setOpenOrderId(order.dbId)}
+                  className="glass-card p-4 cursor-pointer active:scale-[0.99] transition-transform">
                 <div className="flex items-start justify-between gap-2 mb-2">
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold text-foreground truncate">{order.customer}</p>
                     <p className="text-xs text-muted truncate">{order.product} · Qty {order.quantity}</p>
+                      {getLinks(order)}
                   </div>
                   <div className="flex flex-col items-end gap-1 flex-shrink-0">
                     <span className={`badge ${statusColors[order.status]}`}>{order.status}</span>
@@ -451,14 +483,23 @@ function OrdersPageInner() {
                   </div>
                   <div className="ui-actions flex items-center gap-2">
                     <span className="text-sm font-bold text-foreground">₹{order.amount.toLocaleString()}</span>
-                    <button onClick={() => openSlipModal(order)} title="Print Packaging Slip"
+                    <button onClick={(e) => {
+                          e.stopPropagation();
+                          openSlipModal(order);
+                        }} title="Print Packaging Slip"
                       className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium bg-surface border border-border text-muted hover:text-accent hover:border-accent/40 transition-all">
                       <Printer className="w-3.5 h-3.5" />
                     </button>
-                    <button onClick={() => handleMoveOrderToDraft(order)} title="Move to Draft"
+                    {!order.quotationNo && !order.billNo && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleMoveOrderToDraft(order);
+                          }} title="Move to Draft"
                       className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium bg-red-500/10 border border-red-500/20 text-red-700 hover:bg-red-500/20 transition-all">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
+                      )}
                   </div>
                 </div>
               </div>
@@ -486,7 +527,12 @@ function OrdersPageInner() {
               <tbody>
                 {filtered.map(order => (
                   <tr key={order.id}>
-                    <td className="font-mono text-accent font-medium">{order.id}</td>
+                    <td >
+                        <button
+                          onClick={() => setOpenOrderId(order.dbId)}
+                          className="font-mono text-accent font-medium underline-offset-2 hover:underline">{order.id}</button>
+                        {getLinks(order)}
+                      </td>
                     <td>{getSourceBadge(order.source)}</td>
                     <td className="font-medium text-foreground">{order.customer}</td>
                     <td>{order.product}</td>
@@ -497,14 +543,22 @@ function OrdersPageInner() {
                     <td className="text-muted">{order.date}</td>
                     <td>
                       <div className="ui-actions flex items-center gap-2">
-                        <button onClick={() => openSlipModal(order)} title="Print Packaging Slip"
+                        <button onClick={() => setOpenOrderId(order.dbId)}
+                            className="px-2 py-1.5 rounded-lg text-xs font-medium bg-accent text-white hover:bg-accent-hover transition-all"
+                          >
+                            Manage
+                          </button>
+                          <button
+                            onClick={() => openSlipModal(order)} title="Print Packaging Slip"
                           className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium bg-surface border border-border text-muted hover:text-accent hover:border-accent/40 transition-all">
                           <Printer className="w-3.5 h-3.5" /> Slip
                         </button>
+                          {!order.quotationNo && !order.billNo && (
                         <button onClick={() => handleMoveOrderToDraft(order)} title="Move to Draft"
                           className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium bg-red-500/10 border border-red-500/20 text-red-700 hover:bg-red-500/20 transition-all">
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
+                          )}
                       </div>
                     </td>
                   </tr>
@@ -826,6 +880,15 @@ function OrdersPageInner() {
         </form>
       </Modal>
 
+      {openOrderId && (
+        <OrderPanel
+          key={openOrderId}
+          orderId={openOrderId}
+          onClose={() => setOpenOrderId(null)}
+          onChanged={reload}
+        />
+      )}
+
       {/* Confirm Move Order To Draft Modal */}
       <Modal isOpen={!!orderToDraft} onClose={cancelMoveOrderToDraft} title="Move Order to Draft" size="sm">
         {orderToDraft && (
@@ -967,7 +1030,26 @@ function OrdersPageInner() {
                   {/* Product */}
                   <div style={{ margin: '8px 0', padding: '6px 0', borderBottom: '1px dashed #aaa' }}>
                     <div style={{ fontSize: 10, color: '#555', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 4 }}>Product</div>
+                    {slipOrder.goods?.length > 1 ? (
+                      slipOrder.goods.map((item, index) => (
+                        <div
+                          key={index}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            fontSize: 12,
+                            fontWeight: "bold",
+                            margin: "4px 0",
+                          }}
+                        >
+                          <span>{item.name}</span>
+                          <span>x{item.quantity}</span>
+                        </div>
+                      ))
+                    ) : (
                     <div style={{ fontSize: 13, fontWeight: 'bold', margin: '4px 0' }}>{slipOrder.product}</div>
+                    )}
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginTop: 4 }}>
                       <span style={{ color: '#555' }}>Qty: <strong>{slipOrder.quantity}</strong></span>
                       <span style={{ color: '#555' }}>Amount: <strong>₹{slipOrder.amount?.toLocaleString('en-IN')}</strong></span>

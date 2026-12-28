@@ -6,7 +6,7 @@ export const REMINDER_LEASE_MS = 15 * 60 * 1000
 
 export async function lockFollowUpContact(tx: Prisma.TransactionClient, contactId: number | null, socialContactId?: string | null) {
   if (!contactId && !socialContactId) throw new Error('Follow-up has no contact identity')
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`follow-up:${contactId ? `crm:${contactId}` : `social:${socialContactId}`}`}))`
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`follow-up:${contactId ? `crm:${contactId}` : `social:${socialContactId}`}`}))::text`
 }
 
 export async function assertNoOpenFollowUp(tx: Prisma.TransactionClient, contactId: number | null, socialContactId?: string | null, excludeId?: number) {

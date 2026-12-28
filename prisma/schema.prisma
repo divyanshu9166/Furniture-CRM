@@ -259,6 +259,7 @@ model Product {
   updatedAt     DateTime   @updatedAt
 
   orders               Order[]
+  orderItems           OrderItem[]
   quotationItems       QuotationItem[]
   invoiceItems         InvoiceItem[]
   customOrders         CustomOrder[]
@@ -318,8 +319,8 @@ model Order {
   displayId    String        @unique
   contactId    Int
   contact      Contact       @relation(fields: [contactId], references: [id])
-  productId    Int
-  product      Product       @relation(fields: [productId], references: [id])
+  productId    Int? // set on single-product orders; the lines are in `items`
+  product      Product?      @relation(fields: [productId], references: [id], onDelete: Restrict)
   quantity     Int           @default(1)
   amount       Int
   status       OrderStatus   @default(CONFIRMED)
@@ -335,8 +336,19 @@ model Order {
 
   dailyPayments DailyPayment[]
 
+  // Sales order made from a quotation
+  quotationId   Int?
+  quotation     Quotation? @relation(fields: [quotationId], references: [id], onDelete: SetNull)
+  discount      Int        @default(0) // rupees off the line total
+  gstPercent    Float? // agreed rate; null = use each product's rate when billing
+  expectedDate  DateTime?
+  stockIssuedAt DateTime? // when the goods left stock; null = still in the godown
+  items         OrderItem[]
+  invoices      Invoice[]
+
   @@index([status])
   @@index([source])
+  @@index([quotationId])
   @@index([date])
   @@index([contactId])
   @@index([status, date])            // dashboard: orders by status filtered by date range
@@ -382,7 +394,8 @@ model Quotation {
   createdAt           DateTime        @default(now())
   updatedAt           DateTime        @updatedAt
 
-  items QuotationItem[]
+  items  QuotationItem[]
+  orders Order[]
 
   @@index([date])
   @@index([status])
@@ -436,6 +449,29 @@ enum InvoiceStatus {
   REFUNDED
 }
 
+enum OrderLineKind {
+  ITEM // goods
+  CHARGE // installation, freight, loading
+}
+
+model OrderItem {
+  id          Int           @id @default(autoincrement())
+  orderId     Int
+  order       Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId   Int? // null = custom item not kept in inventory
+  product     Product?      @relation(fields: [productId], references: [id], onDelete: Restrict)
+  kind        OrderLineKind @default(ITEM)
+  name        String
+  sku         String?
+  description String?
+  quantity    Int           @default(1)
+  price       Int // unit price before discount and GST
+  sortOrder   Int           @default(0)
+
+  @@index([orderId])
+  @@index([productId])
+}
+
 model Invoice {
   id            Int           @id @default(autoincrement())
   displayId     String        @unique
@@ -470,6 +506,9 @@ model Invoice {
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
+  // Bill raised from a sales order: the order moves the stock, not this bill.
+  orderId     Int?
+  order       Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
   items       InvoiceItem[]
   payments    Payment[]
   creditNotes CreditNote[]
@@ -479,6 +518,7 @@ model Invoice {
   @@index([date])
   @@index([paymentStatus])
   @@index([invoiceStatus])
+  @@index([orderId])
   @@index([contactId])
   @@index([paymentStatus, date])     // billing dashboard: unpaid invoices by date
   @@index([invoiceStatus, date])     // billing: active invoices in date range
@@ -489,8 +529,8 @@ model InvoiceItem {
   id            Int     @id @default(autoincrement())
   invoiceId     Int
   invoice       Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  productId     Int
-  product       Product @relation(fields: [productId], references: [id])
+  productId     Int? // null for custom items and service charges from a sales order
+  product       Product? @relation(fields: [productId], references: [id], onDelete: Restrict)
   name          String
   sku           String
   quantity      Int

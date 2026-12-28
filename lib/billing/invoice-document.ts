@@ -37,6 +37,7 @@ const states: Record<string, string> = {
   '30': 'Goa', '31': 'Lakshadweep', '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry',
   '35': 'Andaman and Nicobar Islands', '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh',
 }
+export const gstStates = Object.values(states).sort();
 export function supplyState(value?: string | null) {
   const text = String(value || '').trim();
   const match = Object.entries(states).find(([code, name]) => text === code || text.toLowerCase() === name.toLowerCase() || text.toLowerCase() === `${name} (${code})`.toLowerCase());
