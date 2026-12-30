@@ -1,14 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CalendarClock, Check, ExternalLink, Gavel, Loader2, RefreshCw, Settings2, Star, X } from "lucide-react";
+import { CalendarClock, Check, ExternalLink, Gavel, Loader2, RefreshCw, Settings2, Sparkles, Star, X } from "lucide-react";
 import {
   getTenders as getTendersAction,
   saveTenderRadar as saveTenderRadarAction,
   setTenderStatus as setTenderStatusAction,
   startTenderSync as startTenderSyncAction,
+  summarizeTender as summarizeTenderAction,
 } from "@/app/actions/tenders";
 import { safeActions } from "@/lib/safe-actions";
+import { KEY_FACTS, SUMMARY_FACTS } from "@/lib/tenders/summary-facts";
 import { useAlertToast } from "@/components/AlertToastProvider";
 
 const {
@@ -16,11 +18,13 @@ const {
   saveTenderRadar,
   setTenderStatus,
   startTenderSync,
+  summarizeTender,
 } = safeActions({
   getTenders: getTendersAction,
   saveTenderRadar: saveTenderRadarAction,
   setTenderStatus: setTenderStatusAction,
   startTenderSync: startTenderSyncAction,
+  summarizeTender: summarizeTenderAction,
 });
 
 const TABS = [
@@ -57,6 +61,51 @@ function itemList(title) {
   return text.length > 260 ? `${text.slice(0, 260)}…` : text;
 }
 
+/** The three facts that decide most bids, for scanning the list. */
+function keyLine(summary) {
+  return SUMMARY_FACTS.filter(([key]) => KEY_FACTS.includes(key) && summary[key])
+    .map(([key, label]) => `${label.split(" (")[0].replace(" needed", "")}: ${summary[key]}`)
+    .join(" · ");
+}
+
+function SummaryList({ title, items }) {
+  if (!items.length) return null;
+  return (
+    <div>
+      <p className="text-xs font-medium text-muted">{title}</p>
+      <ul className="list-disc pl-4 text-foreground">
+        {items.map((item, i) => (
+          <li key={i} className="break-words">{item}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function BidSummary({ summary, busy, onReadAgain }) {
+  return (
+    <div className="rounded-xl border border-border bg-surface-hover p-3 space-y-3 text-sm">
+      {summary.overview && <p className="text-foreground break-words">{summary.overview}</p>}
+      <dl className="grid sm:grid-cols-2 gap-x-4 gap-y-2">
+        {SUMMARY_FACTS.filter(([key]) => summary[key] || KEY_FACTS.includes(key)).map(([key, label]) => (
+          <div key={key} className="min-w-0">
+            <dt className="text-xs text-muted">{label}</dt>
+            <dd className="text-foreground break-words">{summary[key] || "Not mentioned"}</dd>
+          </div>
+        ))}
+      </dl>
+      <SummaryList title="Watch out for" items={summary.conditions} />
+      <SummaryList title="Documents to upload" items={summary.documents} />
+      <p className="text-xs text-muted">
+        Read by AI from the bid PDF, not from the buyer&apos;s extra attachments. Check the PDF before you apply.{" "}
+        <button type="button" onClick={onReadAgain} disabled={busy} className="text-accent hover:underline disabled:opacity-60">
+          {busy ? "Reading…" : "Read again"}
+        </button>
+      </p>
+    </div>
+  );
+}
+
 export default function TendersPage() {
   const { notify } = useAlertToast();
   const [filters, setFilters] = useState({ status: "OPEN", sort: "best", q: "", page: 1 });
@@ -66,6 +115,8 @@ export default function TendersPage() {
   const [showSettings, setShowSettings] = useState(false);
   const [keywords, setKeywords] = useState("");
   const [busy, setBusy] = useState(false);
+  const [openSummaries, setOpenSummaries] = useState({});
+  const [readingBids, setReadingBids] = useState({});
 
   const latestLoad = useRef(0);
   const load = useCallback(async () => {
@@ -117,6 +168,15 @@ export default function TendersPage() {
     const res = await setTenderStatus(row.id, status);
     if (!res.success) return notify(res.error, { variant: "danger" });
     await load();
+  };
+
+  const readSummary = async (row, again = false) => {
+    setReadingBids((s) => ({ ...s, [row.id]: true }));
+    const res = await summarizeTender(row.id, again);
+    setReadingBids((s) => ({ ...s, [row.id]: false }));
+    if (!res.success) return notify(res.error, { variant: "danger" });
+    setData((d) => d && { ...d, rows: d.rows.map((r) => (r.id === row.id ? { ...r, summary: res.data } : r)) });
+    setOpenSummaries((s) => ({ ...s, [row.id]: true }));
   };
 
   if (!data) {
@@ -266,6 +326,11 @@ export default function TendersPage() {
                   <span className="badge bg-success-light text-success">interested</span>
                 )}
               </div>
+              {r.summary && openSummaries[r.id] ? (
+                <BidSummary summary={r.summary} busy={readingBids[r.id]} onReadAgain={() => readSummary(r, true)} />
+              ) : (
+                r.summary && <p className="text-xs text-foreground break-words">{keyLine(r.summary)}</p>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span className={`text-xs flex items-center gap-1.5 ${c.tone}`}>
                   <CalendarClock className="w-3.5 h-3.5" /> {c.text}
@@ -274,6 +339,18 @@ export default function TendersPage() {
                   <a href={r.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-accent hover:underline mr-1">
                     {r.bidNumber} <ExternalLink className="w-3.5 h-3.5" />
                   </a>
+                  {r.summary ? (
+                    <button type="button" onClick={() => setOpenSummaries((s) => ({ ...s, [r.id]: !s[r.id] }))} aria-expanded={Boolean(openSummaries[r.id])} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-light text-accent">
+                      <Sparkles className="w-4 h-4" /> {openSummaries[r.id] ? "Hide summary" : "Show summary"}
+                    </button>
+                  ) : (
+                    r.hasDocument && (
+                      <button type="button" onClick={() => readSummary(r)} disabled={readingBids[r.id]} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-light text-accent disabled:opacity-60">
+                        {readingBids[r.id] ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                        {readingBids[r.id] ? "Reading the PDF…" : "AI summary"}
+                      </button>
+                    )
+                  )}
                   {r.status !== "INTERESTED" && r.status !== "APPLIED" && (
                     <button type="button" onClick={() => mark(r, "INTERESTED")} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-hover">
                       <Star className="w-4 h-4" /> Interested

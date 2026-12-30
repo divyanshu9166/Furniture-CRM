@@ -45,9 +45,13 @@ export async function geminiChat(opts: {
   /** Abort after this long (default 20 s). */
   timeoutMs?: number
   /** Ask for a JSON reply (responseMimeType). */
-  json?: boolean
+  json?: boolean;
+  /** Shape the JSON reply must follow; only used with `json`. */
+  schema?: object;
+  /** Documents the prompt is about, e.g. a PDF. */
+  files?: Array<{ mimeType: string; data: Buffer }>
 }): Promise<string> {
-  const { prompt, maxTokens = 300, temperature = 0.3, topP = 0.8, timeoutMs = 20_000, json = false } = opts
+  const { prompt, maxTokens = 300, temperature = 0.3, topP = 0.8, timeoutMs = 20_000, json = false, schema, files = [] } = opts
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
@@ -61,12 +65,14 @@ export async function geminiChat(opts: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          contents: [{ role: 'user', parts: [
+                ...files.map((file) => ({ inlineData: { mimeType: file.mimeType, data: file.data.toString("base64") } })),{ text: prompt }] }],
           generationConfig: {
             temperature,
             topP,
             maxOutputTokens: maxTokens,
             ...(json ? { responseMimeType: 'application/json' } : {}),
+            ...(json && schema ? { responseSchema: schema } : {}),
           },
         }),
         signal: controller.signal,

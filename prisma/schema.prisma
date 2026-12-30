@@ -1093,6 +1093,8 @@ model Tender {
   matched    String[]     @default([]) // furniture words that matched
   status     TenderStatus @default(NEW)
   notes      String?
+  summary    Json? // facts read from the bid PDF, see lib/tenders/summary.ts
+  summaryAt  DateTime?
   createdAt  DateTime     @default(now())
   updatedAt  DateTime     @updatedAt
 

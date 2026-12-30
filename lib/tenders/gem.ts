@@ -31,16 +31,18 @@ interface HttpReply {
   status: number;
   cookies: string[];
   body: string;
+  /** The reply as bytes, for documents. */
+  raw?: Buffer;
 }
 export type GemRequest = (method: "GET" | "POST", path: string, headers?: Record<string, string>, body?: string) => Promise<HttpReply>;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const requestOnce: GemRequest = (method, path, headers = {}, body) =>
+const requestOver = (connection: https.Agent): GemRequest => (method, path, headers = {}, body) =>
   new Promise((resolve, reject) => {
     const req = https.request(
       {
-        agent,
+        agent: connection,
         host: HOST,
         path,
         method,
@@ -61,13 +63,15 @@ const requestOnce: GemRequest = (method, path, headers = {}, body) =>
           if (size > MAX_BYTES) req.destroy(new Error("GeM reply too large"));
           else chunks.push(chunk);
         });
-        res.on("end", () =>
+        res.on("end", () => {
+          const raw = Buffer.concat(chunks);
           resolve({
             status: res.statusCode ?? 0,
             cookies: (res.headers["set-cookie"] ?? []).map((c) => c.split(";")[0]),
-            body: Buffer.concat(chunks).toString("utf8"),
-          }),
-        );
+            body: raw.toString("utf8"),
+            raw,
+          });
+        });
         res.on("error", reject);
       },
     );
@@ -75,6 +79,54 @@ const requestOnce: GemRequest = (method, path, headers = {}, body) =>
     req.on("error", reject);
     req.end(body);
   });
+
+const requestOnce = requestOver(agent);
+// Its own connection, so someone opening a bid does not wait behind a running check.
+const requestDocument = requestOver(new https.Agent({ keepAlive: true, maxSockets: 2 }));
+
+/** Bid and reverse auction documents. Bids with several schedules link to a web page instead. */
+const DOCUMENT_PATH = /^\/(showbidDocument|showradocumentPdf|showdirectradocumentPdf)\/\d+$/;
+
+export const hasBidDocument = (url: string) => {
+  try {
+    const { protocol, host, pathname } = new URL(url);
+    return protocol === "https:" && host === HOST && DOCUMENT_PATH.test(pathname);
+  } catch {
+    return false;
+  }
+};
+
+/** The official PDF behind a bid's link. Keeps trying until `budgetMs` is used up. */
+export async function fetchGemDocument(
+  url: string,
+  { request = requestDocument, budgetMs = 25_000, pauseMs = 400 }: { request?: GemRequest; budgetMs?: number; pauseMs?: number } = {},
+): Promise<Buffer> {
+  if (!hasBidDocument(url)) throw new Error("This bid has no single PDF.");
+  const path = new URL(url).pathname;
+  const deadline = Date.now() + budgetMs;
+  let last: unknown = new Error("out of time");
+  for (let attempt = 1; Date.now() < deadline; attempt++) {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const reply = await Promise.race([
+        request("GET", path),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("GeM timed out")), deadline - Date.now());
+        }),
+      ]);
+      if (reply.status === 200 && reply.raw?.subarray(0, 5).toString("latin1") === "%PDF-") return reply.raw;
+      last = new Error(`GeM did not send the PDF (status ${reply.status})`);
+      // A clear "no" will not change by asking again.
+      if (reply.status < 500) break;
+    } catch (error) {
+      last = error;
+    } finally {
+      clearTimeout(timer);
+    }
+    await sleep(Math.min(pauseMs * attempt, 1_500, Math.max(0, deadline - Date.now())));
+  }
+  throw new Error(`Could not get the bid PDF from GeM: ${last instanceof Error ? last.message : last}`);
+}
 
 async function withRetries(request: GemRequest, args: Parameters<GemRequest>, pause: number) {
   let last: unknown;

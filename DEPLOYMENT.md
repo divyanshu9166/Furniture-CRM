@@ -188,6 +188,9 @@ entry is needed. Each one does nothing until it is switched on in the CRM.
 - **Tender Radar** reads GeM's public bid list. There is no official API: GeM may refuse servers outside
   India, drops many connections (requests are retried) and can change its page. The page shows the last
   error. Once a day it reads every open bid (5 to 20 minutes), in between only recent ones.
+- **AI summary** on a bid needs `GEMINI_API_KEY`. The bid PDF is fetched from GeM, read by Gemini once and
+  saved; *Read again* reads it afresh. The buyer's extra attachments are not read. Migration
+  `20261230120000_tender_summary` adds the two columns that hold it.
 - **Review requests** need an approved WhatsApp template whose body uses exactly `{{1}}` (name) and
   `{{2}}` (link). The page shows a text to copy. Only deliveries after switching on are asked.
   If the WhatsApp account or template has a problem, requests wait and the page says why.

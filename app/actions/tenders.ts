@@ -7,6 +7,9 @@ import { prisma } from "@/lib/db";
 import { requireSection } from "@/lib/section-access";
 import { RUN_STALE_MS, getTenderState, syncTenders } from "@/lib/tenders/sync";
 import { normalizeTenderKeywords } from "@/lib/tenders/relevance";
+import { fetchGemDocument, hasBidDocument } from "@/lib/tenders/gem";
+import { cleanSummary, summarizeBidPdf } from "@/lib/tenders/summary";
+import type { TenderSummary } from "@/lib/tenders/summary-facts";
 
 type Result<T = undefined> = { success: true; data: T } | { success: false; error: string };
 
@@ -42,11 +45,15 @@ const select = {
   score: true,
   matched: true,
   status: true,
+  summary: true,
 } satisfies Prisma.TenderSelect;
 
-export type TenderRow = Omit<Prisma.TenderGetPayload<{ select: typeof select }>, "startDate" | "endDate"> & {
+export type TenderRow = Omit<Prisma.TenderGetPayload<{ select: typeof select }>, "startDate" | "endDate" | "summary"> & {
   startDate: string | null;
   endDate: string;
+  summary: TenderSummary | null;
+  /** False when the bid's link is a web page, so there is no PDF to read. */
+  hasDocument: boolean;
 };
 
 export async function getTenders(input: unknown): Promise<
@@ -98,7 +105,13 @@ export async function getTenders(input: unknown): Promise<
   return {
     success: true,
     data: {
-      rows: rows.map((r) => ({ ...r, startDate: r.startDate?.toISOString() ?? null, endDate: r.endDate.toISOString() })),
+      rows: rows.map((r) => ({
+        ...r,
+        startDate: r.startDate?.toISOString() ?? null,
+        endDate: r.endDate.toISOString(),
+        summary: cleanSummary(r.summary),
+        hasDocument: hasBidDocument(r.url),
+      })),
       total,
       pageSize: PAGE_SIZE,
       counts,
@@ -111,6 +124,47 @@ export async function getTenders(input: unknown): Promise<
       },
     },
   };
+}
+
+/** Bids being read right now, so two clicks do not pay for the same document twice. */
+const reading = new Map<number, Promise<Result<TenderSummary>>>();
+
+function readError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/GeM/.test(message)) return "GeM did not send the PDF. Try again in a minute.";
+  if (/GEMINI_API_KEY/.test(message)) return "AI is not set up: add GEMINI_API_KEY on the server.";
+  if (/error 429/.test(message)) return "The AI limit is used up for now. Try again later.";
+  if (/error 50[03]|timed out/.test(message)) return "AI is busy right now. Try again in a minute.";
+  return "AI could not read this document. Open the PDF instead.";
+}
+
+async function readBid(id: number, url: string): Promise<Result<TenderSummary>> {
+  try {
+    const summary = await summarizeBidPdf(await fetchGemDocument(url));
+    await prisma.tender.updateMany({ where: { id }, data: { summary, summaryAt: new Date() } });
+    return { success: true, data: summary };
+  } catch (error) {
+    console.warn(`[tenders] summary of ${url} failed:`, error instanceof Error ? error.message : error);
+    return { success: false, error: readError(error) };
+  }
+}
+
+/** The saved summary of a bid, reading its PDF the first time (or `again`). */
+export async function summarizeTender(id: number, again = false): Promise<Result<TenderSummary>> {
+  const denied = await guard();
+  if (denied) return { success: false, error: denied };
+  if (!Number.isInteger(id)) return { success: false, error: "Invalid tender" };
+  const tender = await prisma.tender.findUnique({ where: { id }, select: { url: true, summary: true } });
+  if (!tender) return { success: false, error: "Tender not found" };
+  const saved = again === true ? null : cleanSummary(tender.summary);
+  if (saved) return { success: true, data: saved };
+  if (!hasBidDocument(tender.url)) return { success: false, error: "This bid has several schedules. Open it on GeM to read them." };
+  let run = reading.get(id);
+  if (!run) {
+    run = readBid(id, tender.url).finally(() => reading.delete(id));
+    reading.set(id, run);
+  }
+  return run;
 }
 
 export async function setTenderStatus(id: number, status: unknown): Promise<Result> {
